@@ -1,0 +1,108 @@
+# CLAUDE.md — DemocraJam
+
+DemocraJam is a collaborative jukebox for parties. A Host creates a room and plays music through YouTube in their browser. Guests join with a 4-character code, search for songs, and vote them up in a real-time queue.
+
+## How we work
+- One phase at a time (see "Phases" below). Don't start the next phase until the user confirms.
+- Each phase starts in Plan mode: propose files to create or change, wait for approval, then write code.
+- Run the phase's acceptance checks and report the results. Make one commit per phase: `phase-N: <summary>`.
+- Keep this file current: update the contracts, commands, and layout whenever they change.
+- **Never commit secrets.** Each service has a `.env.example`. Real values live in GitHub Actions secrets and in `.env` on the Proxmox server only. `.env` is gitignored.
+
+## Stack
+| Layer | Choice |
+|---|---|
+| Frontend | React (Vite) + TypeScript + Tailwind CSS + Zustand. Mobile-first Guest UI, TV/desktop Host UI. English UI, with all strings in `frontend/src/i18n/en.ts`. |
+| Backend | Go: `net/http` + `chi`, `gorilla/websocket`, official MongoDB driver. A single instance with an in-memory WebSocket hub. |
+| Search | Python FastAPI + `ytmusicapi`. Only search and radio. Called only by the Go backend. |
+| Database | MongoDB: rooms, host sessions, queue. A TTL index on `expiresAt` expires rooms after 12 h. |
+| Playback | YouTube iFrame Player API (`react-youtube`), only in the Host browser. Ad-free playback comes from the Host's YouTube Premium session. |
+| Infra | Docker, Docker Compose, GitHub Actions → GHCR (`linux/amd64`), Watchtower (label-based), Cloudflare Tunnel (`cloudflared`) on Proxmox. |
+
+Expected scale: about 5 concurrent rooms, up to 50 guests each.
+
+## Repo layout
+```
+/search-service    Python FastAPI service (search + radio)
+/backend           Go API + WebSocket hub
+/frontend          React SPA (Host and Guest views)
+/deploy            docker-compose.yml, .env.example, nginx config
+/spike             Phase 0 throwaway experiments (not part of the app)
+/.github/workflows CI/CD (deploy.yml)
+```
+
+## Naming conventions
+- **JSON on the wire:** `camelCase` keys (`videoId`, `durationSeconds`, `addedBy`). WebSocket `type` values: `snake_case` (`queue_updated`).
+- **Mongo fields:** `camelCase` (`roomCode`, `expiresAt`).
+- **Go:** standard Go style. Packages are lowercase single words (`room`, `hub`, `search`). Exported types use `PascalCase` with `json:"camelCase"` / `bson:"camelCase"` tags.
+- **Python:** `snake_case` internally, with Pydantic models that serialize to camelCase.
+- **TypeScript:** `PascalCase` for types and components, `camelCase` for variables and functions. Component files are `PascalCase.tsx`, and hooks are named `useX.ts`.
+- **Env vars:** `UPPER_SNAKE_CASE`, prefixed by service where ambiguous (`SEARCH_SERVICE_URL`, `MONGO_URI`).
+- **Room codes:** 4 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `O/0/I/1/L`).
+
+## Product rules (summary — the full spec is the build plan)
+- The Host gets a room code and a **host token** (stored in `localStorage`; only its hash is stored in the DB). Guests see a "Host disconnected" banner while the Host is away.
+- Rooms expire 12 h after creation or last activity. The Host can close a room manually.
+- Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
+- Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. A guest can have at most 3 pending songs they added.
+- **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt`.
+- Search drops tracks longer than 10 minutes. The Go layer rate-limits and caches search results.
+- When the queue is empty, the backend asks for radio tracks based on the last played song and queues them as autoplay items (0 votes, not counted toward any cap).
+- Host-only actions: skip, remove song, pause/resume, ban guest, lock/unlock queue.
+
+## WebSocket contract (DRAFT — finalized in Phase 3)
+Endpoint: `GET /ws?room={code}`. Every message is `{ "type": string, "payload": object }`. These are mirrored as TypeScript types in `frontend/src/types/ws.ts`.
+
+Shared shapes:
+```ts
+Song      = { videoId, title, artist, thumbnail, durationSeconds }
+QueueItem = { id, song: Song, addedBy: { guestId, nickname? } | null, votes: number,
+              votedByMe: boolean, isAutoplay: boolean, addedAt: string /* ISO */ }
+```
+
+Client → server:
+| type | payload | who |
+|---|---|---|
+| `join_room` | `{ guestId, nickname?, hostToken? }` | all |
+| `add_song` | `{ song: Song }` | guest |
+| `toggle_vote` | `{ itemId }` | guest |
+| `song_error` | `{ itemId, errorCode }` | host |
+| `host_pop_next` | `{}` | host |
+| `host_skip` | `{}` | host |
+| `host_remove_song` | `{ itemId }` | host |
+| `host_pause` / `host_resume` | `{}` | host |
+| `host_ban_guest` | `{ guestId }` | host |
+| `host_lock_queue` | `{ locked: boolean }` | host |
+
+Server → client:
+| type | payload |
+|---|---|
+| `queue_updated` | `{ queue: QueueItem[], locked: boolean }` |
+| `now_playing` | `{ item: QueueItem \| null, paused: boolean }` |
+| `host_status` | `{ connected: boolean }` |
+| `room_closed` | `{ reason: string }` |
+| `error` | `{ code: string, message: string }` (codes such as `cap_reached`, `queue_locked`, `banned`, `not_host`, `song_unplayable`) |
+
+## REST API (planned, Phase 2)
+- `POST /api/rooms` → `{ code, hostToken }`
+- `GET /api/rooms/{code}` → `200` if the room exists, `404` if not
+- `GET /api/search?q=` → `Song[]` (proxied to the search service, cached and rate-limited)
+
+## Commands
+Each service's commands are filled in as that phase lands.
+
+| Service | Build | Test | Run |
+|---|---|---|---|
+| spike | — | manual | `cd spike && python3 -m http.server 8000` → http://localhost:8000/playback.html |
+| search-service | `docker build -t democrajam-search search-service` | _Phase 1_ | _Phase 1_ |
+| backend | _Phase 2_ | `go test ./...`, `go vet ./...`, `go test -race ./...` | _Phase 2_ |
+| frontend | `npm run build` | `npm run lint` | `npm run dev` |
+| deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
+
+## Phases
+0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
+
+**Status:** Phase 0 in progress: the spike is built (`spike/`), waiting on manual test results.
+
+## Phase 0 findings
+_Pending. Results from `spike/README.md` are recorded here once the user reports them._
