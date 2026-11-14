@@ -17,7 +17,7 @@ DemocraJam is a collaborative jukebox for parties. A Host creates a room and pla
 | Search | Python FastAPI + `ytmusicapi`. Only search and radio. Called only by the Go backend. |
 | Database | MongoDB: rooms, host sessions, queue. A TTL index on `expiresAt` expires rooms after 12 h. |
 | Playback | YouTube iFrame Player API (`react-youtube`), only in the Host browser. Ad-free playback comes from the Host's YouTube Premium session. |
-| Infra | Docker, Docker Compose, GitHub Actions → GHCR (`linux/amd64`), Watchtower (label-based), Cloudflare Tunnel (`cloudflared`) on Proxmox. |
+| Infra | **Runs locally on the owner's PC** and is shared with a Cloudflare **quick tunnel** (`cloudflared tunnel --url …`, a random `*.trycloudflare.com` URL each run). Docker is used for MongoDB and the search service. GitHub Actions runs CI (tests only). *(The Proxmox / GHCR / Watchtower / named-tunnel deployment was dropped on 2026-11-14.)* |
 
 Expected scale: about 5 concurrent rooms, up to 50 guests each.
 
@@ -54,7 +54,7 @@ What this means for each phase:
 - The Host gets a room code and a **host token** (stored in `localStorage`; only its hash is stored in the DB). Guests see a "Host disconnected" banner while the Host is away.
 - Rooms expire 12 h after creation or last activity. The Host can close a room manually.
 - Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
-- Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. A guest can have at most 3 pending songs they added.
+- Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. A guest can have at most 3 pending songs they added. **(Changes in Phase 7: the fixed cap is replaced by a host-controlled "songs per person" limit, default unlimited.)**
 - **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt` → insertion order (`seq`).
 - Search drops tracks longer than 10 minutes. The Go layer rate-limits and caches search results.
 - When the queue is empty, the backend asks for radio tracks based on the last played song and queues them as autoplay items (0 votes, not counted toward any cap).
@@ -243,9 +243,63 @@ Each service's commands are filled in as that phase lands.
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
-0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
+| # | Phase | Status |
+|---|---|---|
+| 0 | Playback spike (throwaway) | ✅ |
+| 1 | Search microservice (Python) | ✅ |
+| 2 | Core backend + DB (Go + Mongo) | ✅ |
+| 3 | Real-time sockets, queue rules, autoplay | ✅ |
+| 4 | Host view (stream canvas, playback loop) | ✅ |
+| 5 | Guest view (join, search, vote) | ✅ |
+| 6 | **Local party mode + CI** (replaces "Compose + CI/CD → Proxmox") | next |
+| 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | planned |
 
-**Status:** Phases 0–5 done. Phase 6 (Docker Compose + CI/CD) is next.
+**Status:** Phases 0–5 done. Phase 6 is next.
+
+### Phase 6: Local party mode + CI (revised 2026-11-14)
+The owner runs the app on their own PC for each party and shares it through a Cloudflare quick tunnel. There's no server deployment.
+- **`./scripts/party.sh`:** one command, Ctrl-C stops everything.
+  1. Builds the frontend (production) and backend.
+  2. Starts the search-service container and a **persistent local MongoDB** (Docker volume `democrajam-mongo`, so rooms survive restarts).
+  3. Starts the backend, which **serves the built SPA as well as `/api` and `/ws` on one port**.
+  4. Starts `cloudflared tunnel --url http://localhost:<port>` and reads the random `https://*.trycloudflare.com` URL from its output.
+  5. Hands that URL to the backend as the public URL, then opens the Host page.
+- **QR code / join link from the runtime URL:** the tunnel URL changes every run, so a build-time `VITE_PUBLIC_URL` can't work. The backend exposes it via a small `GET /api/config` → `{ publicUrl }`, and the Host screen's QR code uses it. Fallback: `window.location.origin`.
+- **Backend:**
+  - Serves static files with an SPA fallback, with cache headers for hashed assets.
+  - Config: `STATIC_DIR`, `PUBLIC_URL`.
+  - Allows the tunnel origin. Same-host passes because cloudflared forwards the Host header; `ALLOWED_ORIGINS` is the fallback.
+- **GitHub Actions CI** (`.github/workflows/ci.yml`, on push and PR):
+  - Go `vet` + `test -race` with a MongoDB service container
+  - Python `pytest`
+  - frontend `build` + `lint` + `test`
+  - optionally the e2e suite
+  - `actionlint` passes
+- **Acceptance:**
+  - `party.sh` brings everything up with one command, prints the tunnel URL, and the QR code shows it.
+  - A phone on mobile data can join through the tunnel and vote.
+  - Ctrl-C leaves nothing running.
+  - Rooms survive a restart.
+  - CI is green on the first push.
+- `dev.sh` and `e2e.sh` stay as they are for development.
+
+### Phase 7: Host queue control (planned)
+- **Drag-and-drop reorder on the streamed Host screen** (in the controls area; `H` hides it for a clean stream):
+  - The host can scroll the full queue, not only the top 8.
+  - A dropped song is **pinned to that slot**, and every other song keeps sorting by votes around it.
+  - A pinned slot moves up as songs play, so "3rd" means "3 songs from now". The host can unpin.
+  - New contract message: `host_move_song {itemId, toIndex}` / `host_unpin_song {itemId}`.
+  - Pin state is persisted and shown in DTOs.
+- **Host search and add on the Host screen** (also inside the controls area): the same search UX as guests. Host songs are ranked by votes like everyone's, and the host has no song limit.
+- **Song-limit control:**
+  - The fixed 3-song cap is **removed**.
+  - The host sets **one "Songs per person" limit** (∞ / 1 / 2 / 3 / 5 / 10), **default ∞**, and can change it live with `host_set_song_limit {limit}`.
+  - The current limit is broadcast in `queue_updated`, so guests' counters and buttons follow it.
+- **Guest-visible badges:** "Host pick" on songs the host added, and "Pinned by host" on pinned songs. Guest DTOs get `isHost` / `pinned`.
+- **Acceptance:**
+  - Unit tests for the pin and limit rules (pins survive votes, pops, removals and bans).
+  - Host + guest e2e cover dragging (including a pin holding its slot against higher-voted songs), host search and add, and changing the limit live.
+  - `CLAUDE.md` contract updated.
 
 ## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
