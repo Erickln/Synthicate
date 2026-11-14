@@ -1,0 +1,128 @@
+// TypeScript mirror of the WebSocket contract (source of truth: backend/internal/hub/protocol.go,
+// documented in CLAUDE.md). Keep both in sync.
+
+export interface Song {
+  videoId: string
+  title: string
+  artist: string
+  thumbnail: string
+  durationSeconds: number
+}
+
+export interface PublicGuest {
+  publicId: string
+  nickname?: string
+}
+
+export interface QueueItem {
+  id: string
+  song: Song
+  addedBy: PublicGuest | null // null = autoplay
+  votes: number
+  votedByMe: boolean
+  addedByMe: boolean
+  isAutoplay: boolean
+  addedAt: string
+}
+
+// ---- Client -> server ----
+
+export interface ClientPayloads {
+  join_room: { guestId: string; nickname?: string; hostToken?: string }
+  add_song: { song: Song }
+  toggle_vote: { itemId: string }
+  song_error: { itemId: string; errorCode: number }
+  host_pop_next: { currentItemId: string }
+  host_skip: { currentItemId: string }
+  host_remove_song: { itemId: string }
+  host_pause: Record<string, never>
+  host_resume: Record<string, never>
+  host_ban_guest: { publicId: string }
+  host_lock_queue: { locked: boolean }
+  host_close_room: Record<string, never>
+}
+
+export type ClientMessageType = keyof ClientPayloads
+
+// ---- Server -> client ----
+
+export type Role = 'host' | 'guest'
+export type RoomClosedReason = 'closed_by_host' | 'expired'
+
+export interface ServerPayloads {
+  joined: { role: Role; publicId: string; code: string }
+  queue_updated: { queue: QueueItem[]; locked: boolean }
+  now_playing: { item: QueueItem | null; paused: boolean }
+  host_status: { connected: boolean }
+  room_closed: { reason: RoomClosedReason }
+  error: { code: ErrorCode; message: string; requestId?: string }
+}
+
+export type ServerMessage = {
+  [K in keyof ServerPayloads]: { type: K; payload: ServerPayloads[K] }
+}[keyof ServerPayloads]
+
+export type ErrorCode =
+  | 'invalid_message'
+  | 'not_joined'
+  | 'already_joined'
+  | 'invalid_host_token'
+  | 'host_replaced'
+  | 'banned'
+  | 'room_full'
+  | 'room_not_found'
+  | 'rate_limited'
+  | 'internal_error'
+  | 'not_host'
+  | 'queue_locked'
+  | 'cap_reached'
+  | 'already_playing'
+  | 'already_voted'
+  | 'item_not_found'
+  | 'invalid_song'
+  | 'song_unplayable'
+
+// Close codes >= 4000 are terminal: never auto-reconnect.
+export const CloseCode = {
+  Banned: 4001,
+  HostReplaced: 4002,
+  InvalidHostToken: 4003,
+  RoomClosed: 4004,
+  RoomFull: 4005,
+  RoomNotFound: 4006,
+  ProtocolError: 4007,
+} as const
+
+export function isTerminalClose(code: number): boolean {
+  return code >= 4000 && code < 5000
+}
+
+/** Why a connection ended for good (shown as an end screen). */
+export type EndReason =
+  | 'banned'
+  | 'host_replaced'
+  | 'invalid_host_token'
+  | 'room_closed'
+  | 'room_full'
+  | 'room_not_found'
+  | 'protocol_error'
+  | 'not_host'
+
+export function endReasonForClose(code: number): EndReason {
+  switch (code) {
+    case CloseCode.Banned:
+      return 'banned'
+    case CloseCode.HostReplaced:
+      return 'host_replaced'
+    case CloseCode.InvalidHostToken:
+      return 'invalid_host_token'
+    case CloseCode.RoomClosed:
+      return 'room_closed'
+    case CloseCode.RoomFull:
+      return 'room_full'
+    case CloseCode.RoomNotFound:
+      return 'room_not_found'
+    default:
+      return 'protocol_error'
+  }
+}

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Local dev stack: search service (Docker) + Go backend + Vite dev server. Ctrl-C stops everything.
+#
+#   ./scripts/dev.sh                  # backend uses backend/.env (your Atlas MONGO_URI)
+#   DJ_LOCAL_MONGO=1 ./scripts/dev.sh # throwaway local MongoDB container instead of Atlas
+#
+# Then open http://localhost:5173 (phones on your LAN: http://<this-pc-ip>:5173).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SEARCH_PORT="${SEARCH_PORT:-8001}"
+BACKEND_PORT="${BACKEND_PORT:-8080}"
+SEARCH_CTR=dj-search-dev
+MONGO_CTR=dj-mongo-dev
+PIDS=()
+
+log() { printf '\033[1;35m[dev]\033[0m %s\n' "$*"; }
+
+cleanup() {
+  log "stopping…"
+  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  docker stop "$SEARCH_CTR" >/dev/null 2>&1 || true
+  [[ "${DJ_LOCAL_MONGO:-}" == 1 ]] && docker stop "$MONGO_CTR" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+wait_for() { # url, name
+  for _ in $(seq 1 60); do curl -sf "$1" >/dev/null && return 0; sleep 0.5; done
+  log "$2 did not become healthy at $1"; return 1
+}
+
+# 1. Search service
+if ! docker image inspect democrajam-search >/dev/null 2>&1; then
+  log "building search-service image…"
+  docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
+fi
+docker rm -f "$SEARCH_CTR" >/dev/null 2>&1 || true
+docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" democrajam-search >/dev/null
+log "search service on :$SEARCH_PORT"
+
+# 2. MongoDB (optional local container)
+BACKEND_ENV=(SEARCH_SERVICE_URL="http://localhost:$SEARCH_PORT" PORT="$BACKEND_PORT")
+if [[ "${DJ_LOCAL_MONGO:-}" == 1 ]]; then
+  docker rm -f "$MONGO_CTR" >/dev/null 2>&1 || true
+  docker run -d --rm --name "$MONGO_CTR" -p 27019:27017 mongo:8 >/dev/null
+  BACKEND_ENV+=(MONGO_URI="mongodb://localhost:27019" MONGO_DB=democrajam_dev)
+  log "local MongoDB on :27019 (data is thrown away)"
+elif [[ ! -f "$ROOT/backend/.env" && -z "${MONGO_URI:-}" ]]; then
+  log "no backend/.env and no MONGO_URI: create backend/.env (see backend/.env.example) or use DJ_LOCAL_MONGO=1"
+  exit 1
+fi
+
+# 3. Backend (built to a binary so Ctrl-C stops the real process, not just `go run`)
+log "building backend…"
+(cd "$ROOT/backend" && go build -o bin/server ./cmd/server)
+(cd "$ROOT/backend" && exec env "${BACKEND_ENV[@]}" ./bin/server) &
+PIDS+=($!)
+wait_for "http://localhost:$BACKEND_PORT/api/health" backend
+log "backend on :$BACKEND_PORT"
+
+# 4. Frontend
+[[ -d "$ROOT/frontend/node_modules" ]] || (cd "$ROOT/frontend" && npm install --no-fund --no-audit)
+# exec the vite binary directly (not `npm run`), so the PID we kill is vite itself.
+(cd "$ROOT/frontend" && VITE_BACKEND_URL="http://localhost:$BACKEND_PORT" exec ./node_modules/.bin/vite --strictPort) &
+PIDS+=($!)
+
+log "ready → http://localhost:5173   (Ctrl-C to stop)"
+wait

@@ -1,0 +1,120 @@
+import { create } from 'zustand'
+import { t } from '../i18n/en'
+import type { ConnStatus } from '../lib/socket'
+import type { EndReason, ErrorCode, QueueItem, Role, ServerMessage } from '../types/ws'
+
+export interface Toast {
+  id: number
+  text: string
+  kind: 'error' | 'info'
+}
+
+export interface RoomData {
+  code: string | null
+  role: Role | null
+  publicId: string | null
+  status: ConnStatus
+  queue: QueueItem[]
+  locked: boolean
+  nowPlaying: QueueItem | null
+  paused: boolean
+  hostConnected: boolean
+  end: EndReason | null
+  /** True once the first snapshot arrived (avoid flashing "empty queue" while connecting). */
+  synced: boolean
+  /** Whether a song was already playing in the first snapshot after this page connected
+   *  (null until it arrives). Used to detect "refreshed mid-song". */
+  snapshotHadSong: boolean | null
+  /** Last error code from the server, with its requestId, for actions waiting on a result. */
+  lastError: { code: ErrorCode; requestId?: string } | null
+}
+
+export const initialRoomData: RoomData = {
+  code: null,
+  role: null,
+  publicId: null,
+  status: 'connecting',
+  queue: [],
+  locked: false,
+  nowPlaying: null,
+  paused: false,
+  hostConnected: false,
+  end: null,
+  synced: false,
+  snapshotHadSong: null,
+  lastError: null,
+}
+
+export const errorText = (code: string): string => (t.errors as Record<string, string>)[code] ?? t.errors.internal_error
+
+/** Pure reducer: how a server message changes room data (plus an optional toast). */
+export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg: ServerMessage): { patch: Partial<RoomData>; toast?: Omit<Toast, 'id'> } {
+  switch (msg.type) {
+    case 'joined':
+      return { patch: { role: msg.payload.role, publicId: msg.payload.publicId, code: msg.payload.code, end: null } }
+    case 'queue_updated':
+      return { patch: { queue: msg.payload.queue, locked: msg.payload.locked, synced: true } }
+    case 'now_playing':
+      return {
+        patch: {
+          nowPlaying: msg.payload.item,
+          paused: msg.payload.paused,
+          ...(state.snapshotHadSong === null ? { snapshotHadSong: msg.payload.item !== null } : {}),
+        },
+      }
+    case 'host_status':
+      return { patch: { hostConnected: msg.payload.connected } }
+    case 'room_closed':
+      return { patch: { end: 'room_closed' } }
+    case 'error': {
+      const { code, requestId } = msg.payload
+      // Terminal errors are followed by a close; the end screen explains them, so no toast.
+      const terminal = code === 'banned' || code === 'host_replaced' || code === 'invalid_host_token' || code === 'room_full'
+      return {
+        patch: { lastError: { code, requestId } },
+        toast: terminal ? undefined : { text: errorText(code), kind: code === 'song_unplayable' ? 'info' : 'error' },
+      }
+    }
+    default:
+      return { patch: {} }
+  }
+}
+
+interface RoomStore extends RoomData {
+  toasts: Toast[]
+  handleMessage(msg: ServerMessage): void
+  setStatus(status: ConnStatus): void
+  setEnd(reason: EndReason): void
+  pushToast(text: string, kind?: Toast['kind']): void
+  dismissToast(id: number): void
+  reset(): void
+}
+
+let toastSeq = 0
+
+export const useRoomStore = create<RoomStore>()((set, get) => ({
+  ...initialRoomData,
+  toasts: [],
+  handleMessage(msg) {
+    const { patch, toast } = applyServerMessage(get(), msg)
+    set(patch)
+    if (toast) get().pushToast(toast.text, toast.kind)
+  },
+  setStatus(status) {
+    set({ status })
+  },
+  setEnd(reason) {
+    // Keep the first, most specific reason (room_closed arrives before its 4004 close).
+    if (!get().end) set({ end: reason })
+  },
+  pushToast(text, kind = 'error') {
+    const id = ++toastSeq
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, kind }] }))
+  },
+  dismissToast(id) {
+    set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) }))
+  },
+  reset() {
+    set({ ...initialRoomData, toasts: [] })
+  },
+}))

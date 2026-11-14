@@ -1,0 +1,92 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import { Link } from 'react-router'
+import { t } from '../i18n/en'
+import type { ConnStatus } from '../lib/socket'
+import { useRoomStore } from '../stores/roomStore'
+import type { EndReason } from '../types/ws'
+
+export function ConnectionPill({ status }: { status: ConnStatus }) {
+  const color =
+    status === 'open' ? 'bg-ok' : status === 'closed' ? 'bg-muted' : 'bg-warn animate-pulse'
+  return (
+    <span className="inline-flex items-center gap-2 rounded-full bg-surface-2 px-3 py-1 text-sm text-muted" data-testid="conn-status" data-status={status}>
+      <span className={`h-2 w-2 rounded-full ${color}`} />
+      {t.connection[status]}
+    </span>
+  )
+}
+
+export function Toasts() {
+  const toasts = useRoomStore((s) => s.toasts)
+  const dismiss = useRoomStore((s) => s.dismissToast)
+  useEffect(() => {
+    if (!toasts.length) return
+    const timers = toasts.map((x) => setTimeout(() => dismiss(x.id), 4500))
+    return () => timers.forEach(clearTimeout)
+  }, [toasts, dismiss])
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2 px-4" aria-live="polite">
+      {toasts.map((x) => (
+        <button
+          key={x.id}
+          onClick={() => dismiss(x.id)}
+          className={`pointer-events-auto max-w-md rounded-xl px-4 py-3 text-left text-sm shadow-lg ${
+            x.kind === 'error' ? 'bg-accent text-white' : 'bg-surface-2 text-ink'
+          }`}
+        >
+          {x.text}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function EndScreen({ reason }: { reason: EndReason }) {
+  return (
+    <main className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center" data-testid="end-screen" data-reason={reason}>
+      <h1 className="text-3xl font-bold">{t.end.title[reason]}</h1>
+      <p className="max-w-md text-muted">{t.end.hint[reason]}</p>
+      <Link to="/" className="mt-4 rounded-xl bg-surface-2 px-5 py-3 font-medium hover:bg-line">
+        {t.end.home}
+      </Link>
+    </main>
+  )
+}
+
+export function ConfirmDialog({
+  title,
+  body,
+  onConfirm,
+  onCancel,
+}: {
+  title: string
+  body: ReactNode
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    confirmRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" data-testid="confirm-dialog">
+      <div className="w-full max-w-sm rounded-2xl bg-surface p-6 shadow-2xl">
+        <h2 className="text-xl font-semibold">{title}</h2>
+        <p className="mt-2 text-muted">{body}</p>
+        <div className="mt-6 flex justify-end gap-3">
+          <button onClick={onCancel} className="rounded-lg px-4 py-2 text-muted hover:bg-surface-2">
+            {t.host.cancel}
+          </button>
+          <button ref={confirmRef} onClick={onConfirm} className="rounded-lg bg-accent px-4 py-2 font-semibold text-white hover:bg-accent-2">
+            {t.host.confirm}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -37,6 +37,7 @@ What this means for each phase:
 /frontend          React SPA (Host and Guest views)
 /deploy            docker-compose.yml, .env.example, nginx config
 /spike             Phase 0 throwaway experiments (not part of the app)
+/scripts           dev.sh (local stack in one command)
 /.github/workflows CI/CD (deploy.yml)
 ```
 
@@ -187,6 +188,32 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 
 **Never read or print `backend/.env`.** It holds the real Atlas credentials.
 
+## Frontend (`frontend/`, Phase 4)
+- **Toolchain:** Vite 8 + React 19 + TypeScript 7 + Tailwind v4 (`@tailwindcss/vite`, theme tokens in `src/index.css`) + Zustand 5. The template's lint is **oxlint** (not ESLint); tests are **vitest** (`src/**/*.test.ts`, pure logic only).
+- **Routes:** `/` landing (create or join), `/host/:code` Host stream canvas, `/join/:code` Guest view (placeholder until Phase 5).
+- **Layout:**
+  - `src/types/ws.ts` mirrors the WS contract
+  - `src/i18n/en.ts` holds **every** UI string
+  - `src/lib/` has `api.ts` (REST), `socket.ts` (`RoomSocket`), `identity.ts` (guestId/nickname/host tokens), `playback.ts` (pure Host decisions), `format.ts`
+  - `src/stores/roomStore.ts` (Zustand + pure `applyServerMessage` reducer), `src/hooks/useRoomConnection.ts`
+  - `src/components/` (`common.tsx`, `icons.tsx` with inline SVGs, so no emoji or icon fonts on the stream, `ErrorBoundary.tsx`, `host/*`), `src/pages/*`
+- **Identity:**
+  - The guest ID comes from `crypto.randomUUID`, falling back to `getRandomValues`, because LAN `http://` isn't a secure context.
+  - Host tokens are stored **per room** (`dj.hostToken.<CODE>`) and cleared when the room ends. All localStorage access is guarded and falls back to memory.
+- **`RoomSocket`:**
+  - Checks `GET /api/rooms/{code}` first (404 → "Room not found"), then joins on open.
+  - 4xxx close codes are terminal. Anything else reconnects with backoff of 0.5 s ×2 up to a 10 s cap, with jitter, and re-checks the room every 5 failures.
+  - `send()` returns null while offline: nothing is queued.
+- **Host playback** (`HostPlayer` + `lib/playback.ts`):
+  - The **Start party** click unlocks audio.
+  - After a refresh mid-song it auto-resumes, or shows "Tap to resume" if it isn't playing unmuted within 3 s.
+  - ENDED → `host_pop_next{currentItemId}`. Any `onError` → `song_error`. When idle with songs waiting → `host_pop_next{""}`.
+  - Pauses it didn't request → `host_pause`; resuming inside the iframe → `host_resume`.
+  - Player calls are wrapped (`SafePlayer`), and `onReady` from a detached iframe is ignored (React StrictMode double mount).
+- **Host shortcuts:** `S` skip · `P` pause/resume · `L` lock · `H` hide controls (clean stream).
+- **Env** (`frontend/.env.example`): `VITE_BACKEND_URL` (dev proxy target), and `VITE_PUBLIC_URL` (base URL for the QR/join link, e.g. the tunnel URL; empty = page origin).
+- **Dev proxy:** Vite keeps the Host header, so the backend's same-host Origin check passes without `ALLOWED_ORIGINS`.
+
 ## Commands
 Each service's commands are filled in as that phase lands.
 
@@ -196,13 +223,14 @@ Each service's commands are filled in as that phase lands.
 | search-service | `docker build -t democrajam-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 democrajam-search` |
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
-| frontend | `npm run build` | `npm run lint` | `npm run dev` |
+| frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
+| **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phases 0–3 done. Phase 4 is next.
+**Status:** Phases 0–4 done. Phase 5 is next.
 
 ## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
