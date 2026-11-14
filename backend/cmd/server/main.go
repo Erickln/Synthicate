@@ -1,0 +1,88 @@
+// Command server runs the DemocraJam HTTP API.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/joho/godotenv"
+
+	"github.com/Erickln/DemocraJam/backend/internal/api"
+	"github.com/Erickln/DemocraJam/backend/internal/config"
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/DemocraJam/backend/internal/search"
+	"github.com/Erickln/DemocraJam/backend/internal/store"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	// Local dev convenience: load .env if present. Real environment variables take precedence.
+	_ = godotenv.Load()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	client, err := store.Connect(connectCtx, cfg.MongoURI)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Disconnect(context.Background()) }()
+	db := client.Database(cfg.MongoDB)
+	if err := store.EnsureIndexes(connectCtx, db); err != nil {
+		return err
+	}
+	logger.Info("mongo connected", "db", cfg.MongoDB)
+
+	searchClient := search.NewClient(cfg.SearchServiceURL, cfg.SearchTimeout, search.NewCache(cfg.SearchCacheTTL, cfg.SearchCacheMax))
+	handler := api.NewRouter(api.Deps{
+		Rooms:     room.NewRepository(db, cfg.RoomTTL),
+		Search:    searchClient,
+		PingMongo: func(ctx context.Context) error { return store.Ping(ctx, client) },
+		Logger:    logger,
+	})
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "addr", srv.Addr, "searchService", cfg.SearchServiceURL)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		logger.Info("shutting down")
+	}
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+	return srv.Shutdown(shutdownCtx)
+}

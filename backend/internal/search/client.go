@@ -1,0 +1,137 @@
+// Package search proxies song search and radio to the Python search service.
+package search
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+)
+
+const MaxQueryLength = 200
+
+// Error is a client-facing error with a stable code and HTTP status.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+var (
+	ErrEmptyQuery   = &Error{http.StatusBadRequest, "empty_query", "query must not be empty"}
+	ErrQueryTooLong = &Error{http.StatusBadRequest, "query_too_long", fmt.Sprintf("query must be at most %d characters", MaxQueryLength)}
+	ErrTimeout      = &Error{http.StatusGatewayTimeout, "search_timeout", "search service did not respond in time"}
+	ErrUnavailable  = &Error{http.StatusBadGateway, "search_unavailable", "search service is unavailable"}
+)
+
+// Client calls the Python search service, caching search results.
+type Client struct {
+	baseURL string
+	http    *http.Client
+	cache   *Cache
+}
+
+func NewClient(baseURL string, timeout time.Duration, cache *Cache) *Client {
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: timeout}, cache: cache}
+}
+
+// NormalizeQuery trims and validates a query, returning the cleaned query.
+func NormalizeQuery(q string) (string, error) {
+	q = strings.Join(strings.Fields(q), " ")
+	if q == "" {
+		return "", ErrEmptyQuery
+	}
+	if len([]rune(q)) > MaxQueryLength {
+		return "", ErrQueryTooLong
+	}
+	return q, nil
+}
+
+// Search returns songs for q, served from cache when possible.
+func (c *Client) Search(ctx context.Context, q string) ([]room.Song, error) {
+	q, err := NormalizeQuery(q)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(q)
+	if songs, ok := c.cache.Get(key); ok {
+		return songs, nil
+	}
+	songs, err := c.get(ctx, "/search", url.Values{"q": {q}})
+	if err != nil {
+		return nil, err
+	}
+	c.cache.Set(key, songs)
+	return songs, nil
+}
+
+// Radio returns up to limit tracks related to videoID (not cached; used for autoplay refill).
+func (c *Client) Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error) {
+	return c.get(ctx, "/radio", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}})
+}
+
+type upstreamError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (c *Client) get(ctx context.Context, path string, params url.Values) ([]room.Song, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if isTimeout(err) {
+			return nil, ErrTimeout
+		}
+		return nil, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		var songs []room.Song
+		if err := json.Unmarshal(body, &songs); err != nil {
+			return nil, ErrUnavailable
+		}
+		if songs == nil {
+			songs = []room.Song{}
+		}
+		return songs, nil
+	case resp.StatusCode == http.StatusBadRequest:
+		var ue upstreamError
+		if json.Unmarshal(body, &ue) == nil && ue.Error.Code != "" {
+			return nil, &Error{http.StatusBadRequest, ue.Error.Code, ue.Error.Message}
+		}
+		return nil, &Error{http.StatusBadRequest, "invalid_request", "invalid search request"}
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return nil, ErrTimeout
+	default:
+		return nil, ErrUnavailable
+	}
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var te interface{ Timeout() bool }
+	return errors.As(err, &te) && te.Timeout()
+}

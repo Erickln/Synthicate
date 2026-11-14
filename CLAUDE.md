@@ -94,10 +94,36 @@ Only the Go backend calls it. Every response is JSON.
   - `502 upstream_error`, `504 upstream_timeout` (`SEARCH_TIMEOUT_SECONDS`, default 8), `500 internal_error`
 - Env: see `search-service/.env.example`. No secrets; ytmusicapi runs unauthenticated.
 
-## REST API (planned, Phase 2)
-- `POST /api/rooms` → `{ code, hostToken }`
-- `GET /api/rooms/{code}` → `200` if the room exists, `404` if not
-- `GET /api/search?q=` → `Song[]` (proxied to the search service, cached and rate-limited)
+## Backend REST API (Go, port 8080)
+Errors use the same shape as the search service: `{"error":{"code","message"}}`. Unknown routes return `404 not_found` and wrong methods `405 method_not_allowed`.
+
+| Route | Success | Errors |
+|---|---|---|
+| `GET /api/health` | `200 {"status":"ok","mongo":"ok"}` | `503 {"status":"degraded","mongo":"down"}` |
+| `POST /api/rooms` | `201 {code, hostToken, expiresAt}` | `429 rate_limited` (3 burst, then 1 per 10 s per IP; `Retry-After` header), `500 internal_error` |
+| `GET /api/rooms/{code}` | `200 {code, locked, createdAt, expiresAt}` (code is case-insensitive) | `400 invalid_room_code`, `404 room_not_found` (also when past `expiresAt`) |
+| `GET /api/search?q=` | `200 Song[]` (cached 2 min by lowercased query) | `400 empty_query` / `query_too_long`, `429 rate_limited` (10 burst, then 2/s per IP), `502 search_unavailable`, `504 search_timeout` |
+
+- **Host token:** 32 random bytes, base64url. Only its SHA-256 hex is stored (`hostTokenHash`). Compare with `room.VerifyToken`, which runs in constant time.
+- **Client IP for rate limits:** `CF-Connecting-IP` → `X-Real-IP` → first `X-Forwarded-For` → `RemoteAddr`. The backend must only be reachable through Nginx/cloudflared, never exposed directly.
+- **Mongo `rooms` collection:** unique index `roomCode_unique`, TTL index `expiresAt_ttl` (`expireAfterSeconds: 0`). `Repository.Touch` pushes `expiresAt` to now + `ROOM_TTL` on activity.
+
+### Backend env (`backend/.env.example`)
+| Var | Default |
+|---|---|
+| `PORT` | `8080` |
+| `MONGO_URI` | **required** (Atlas `mongodb+srv://`; the URI is never logged) |
+| `MONGO_DB` | `democrajam` |
+| `SEARCH_SERVICE_URL` | `http://localhost:8001` |
+| `SEARCH_TIMEOUT` | `10s` |
+| `SEARCH_CACHE_TTL` | `2m` |
+| `SEARCH_CACHE_MAX` | `500` |
+| `ROOM_TTL` | `12h` |
+| `LOG_LEVEL` | `info` |
+
+`cmd/server` loads `backend/.env` when it exists. Real env vars win over the file, and `${VAR}` references in it are expanded.
+
+**Never read or print `backend/.env`.** It holds the real Atlas credentials.
 
 ## Commands
 Each service's commands are filled in as that phase lands.
@@ -106,14 +132,14 @@ Each service's commands are filled in as that phase lands.
 |---|---|---|---|
 | spike | — | manual | `cd spike && python3 -m http.server 8000` → http://localhost:8000/playback.html |
 | search-service | `docker build -t democrajam-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 democrajam-search` |
-| backend | _Phase 2_ | `go test ./...`, `go vet ./...`, `go test -race ./...` | _Phase 2_ |
+| backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | frontend | `npm run build` | `npm run lint` | `npm run dev` |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phases 0–1 done. Phase 2 is next.
+**Status:** Phases 0–2 done. Phase 3 is next.
 
 ## Phase 0 findings (user-confirmed 2026-11-13; detailed logs not captured)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.

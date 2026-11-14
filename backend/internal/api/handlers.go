@@ -1,0 +1,86 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/DemocraJam/backend/internal/search"
+)
+
+func (s *server) health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.PingMongo(ctx); err != nil {
+		s.Logger.Warn("health: mongo ping failed", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "mongo": "down"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mongo": "ok"})
+}
+
+type createRoomResponse struct {
+	Code      string    `json:"code"`
+	HostToken string    `json:"hostToken"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (s *server) createRoom(w http.ResponseWriter, r *http.Request) {
+	rm, token, err := s.Rooms.Create(r.Context())
+	if err != nil {
+		s.Logger.Error("create room failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not create room")
+		return
+	}
+	s.Logger.Info("room created", "code", rm.RoomCode)
+	writeJSON(w, http.StatusCreated, createRoomResponse{Code: rm.RoomCode, HostToken: token, ExpiresAt: rm.ExpiresAt})
+}
+
+type roomResponse struct {
+	Code      string    `json:"code"`
+	Locked    bool      `json:"locked"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (s *server) getRoom(w http.ResponseWriter, r *http.Request) {
+	code := room.NormalizeCode(chi.URLParam(r, "code"))
+	if !room.ValidCode(code) {
+		writeError(w, http.StatusBadRequest, "invalid_room_code", "room codes are 4 characters")
+		return
+	}
+	rm, err := s.Rooms.GetByCode(r.Context(), code)
+	if errors.Is(err, room.ErrNotFound) || (err == nil && time.Now().After(rm.ExpiresAt)) {
+		// The TTL monitor runs about once a minute, so treat already-expired rooms as gone.
+		writeError(w, http.StatusNotFound, "room_not_found", "room not found or expired")
+		return
+	}
+	if err != nil {
+		s.Logger.Error("get room failed", "err", err, "code", code)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load room")
+		return
+	}
+	writeJSON(w, http.StatusOK, roomResponse{Code: rm.RoomCode, Locked: rm.Locked, CreatedAt: rm.CreatedAt, ExpiresAt: rm.ExpiresAt})
+}
+
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	songs, err := s.Search.Search(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		var se *search.Error
+		if errors.As(err, &se) {
+			if se.Status >= 500 {
+				s.Logger.Warn("search upstream failed", "code", se.Code)
+			}
+			writeError(w, se.Status, se.Code, se.Message)
+			return
+		}
+		s.Logger.Error("search failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, songs)
+}

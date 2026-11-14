@@ -1,0 +1,177 @@
+package search
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const songsJSON = `[{"videoId":"aaaaaaaaaaa","title":"Get Lucky","artist":"Daft Punk","thumbnail":"t.jpg","durationSeconds":369}]`
+
+type fakeUpstream struct {
+	srv   *httptest.Server
+	calls atomic.Int32
+	last  atomic.Value // last raw query string
+}
+
+func newFake(t *testing.T, h func(w http.ResponseWriter, r *http.Request)) *fakeUpstream {
+	f := &fakeUpstream{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		f.last.Store(r.URL.Path + "?" + r.URL.RawQuery)
+		h(w, r)
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func okHandler(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(songsJSON))
+}
+
+func TestSearchCachesNormalizedQuery(t *testing.T) {
+	f := newFake(t, okHandler)
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	ctx := context.Background()
+
+	songs, err := c.Search(ctx, "  Daft   Punk ")
+	if err != nil || len(songs) != 1 || songs[0].VideoID != "aaaaaaaaaaa" || songs[0].DurationSeconds != 369 {
+		t.Fatalf("songs=%+v err=%v", songs, err)
+	}
+	if got := f.last.Load().(string); got != "/search?q=Daft+Punk" {
+		t.Errorf("upstream got %q", got)
+	}
+	if _, err := c.Search(ctx, "daft punk"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.calls.Load(); n != 1 {
+		t.Errorf("upstream calls = %d, want 1 (cache hit)", n)
+	}
+}
+
+func TestSearchCacheExpiry(t *testing.T) {
+	f := newFake(t, okHandler)
+	cache := NewCache(time.Minute, 10)
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	c := NewClient(f.srv.URL, time.Second, cache)
+
+	_, _ = c.Search(context.Background(), "x")
+	now = now.Add(61 * time.Second)
+	_, _ = c.Search(context.Background(), "x")
+	if n := f.calls.Load(); n != 2 {
+		t.Errorf("upstream calls = %d, want 2 after expiry", n)
+	}
+}
+
+func TestSearchErrorsNotCached(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"code":"upstream_error","message":"boom"}}`))
+			return
+		}
+		okHandler(w, r)
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+
+	if _, err := c.Search(context.Background(), "x"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	fail.Store(false)
+	if _, err := c.Search(context.Background(), "x"); err != nil {
+		t.Fatalf("second call err = %v", err)
+	}
+	if n := f.calls.Load(); n != 2 {
+		t.Errorf("upstream calls = %d, want 2", n)
+	}
+}
+
+func TestSearchValidatesLocally(t *testing.T) {
+	f := newFake(t, okHandler)
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	for _, q := range []string{"", "   "} {
+		if _, err := c.Search(context.Background(), q); !errors.Is(err, ErrEmptyQuery) {
+			t.Errorf("Search(%q) err = %v", q, err)
+		}
+	}
+	if _, err := c.Search(context.Background(), strings.Repeat("x", 201)); !errors.Is(err, ErrQueryTooLong) {
+		t.Errorf("long query err = %v", err)
+	}
+	if n := f.calls.Load(); n != 0 {
+		t.Errorf("upstream called %d times for invalid queries", n)
+	}
+}
+
+func TestSearchPassesThrough400(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"limit: too big"}}`))
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	_, err := c.Search(context.Background(), "x")
+	var se *Error
+	if !errors.As(err, &se) || se.Status != 400 || se.Code != "invalid_request" || se.Message != "limit: too big" {
+		t.Errorf("err = %#v", err)
+	}
+}
+
+func TestSearchTimeoutAndUnreachable(t *testing.T) {
+	release := make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request) { <-release })
+	defer close(release)
+	c := NewClient(f.srv.URL, 100*time.Millisecond, NewCache(time.Minute, 10))
+	if _, err := c.Search(context.Background(), "x"); !errors.Is(err, ErrTimeout) {
+		t.Errorf("hung upstream err = %v, want ErrTimeout", err)
+	}
+
+	f504 := newFake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) })
+	if _, err := NewClient(f504.srv.URL, time.Second, NewCache(0, 0)).Search(context.Background(), "x"); !errors.Is(err, ErrTimeout) {
+		t.Errorf("upstream 504 err = %v, want ErrTimeout", err)
+	}
+
+	dead := NewClient("http://127.0.0.1:1", time.Second, NewCache(0, 0))
+	if _, err := dead.Search(context.Background(), "x"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("unreachable err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestRadio(t *testing.T) {
+	f := newFake(t, okHandler)
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	songs, err := c.Radio(context.Background(), "seedseedsee", 5)
+	if err != nil || len(songs) != 1 {
+		t.Fatalf("songs=%v err=%v", songs, err)
+	}
+	if got := f.last.Load().(string); got != "/radio?limit=5&videoId=seedseedsee" {
+		t.Errorf("upstream got %q", got)
+	}
+}
+
+func TestCacheEvictsAtCapacity(t *testing.T) {
+	c := NewCache(time.Minute, 2)
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.Set("a", nil)
+	now = now.Add(time.Second)
+	c.Set("b", nil)
+	now = now.Add(time.Second)
+	c.Set("c", nil)
+	if c.Len() != 2 {
+		t.Fatalf("len = %d, want 2", c.Len())
+	}
+	if _, ok := c.Get("a"); ok {
+		t.Error("oldest entry should have been evicted")
+	}
+	if _, ok := c.Get("c"); !ok {
+		t.Error("newest entry missing")
+	}
+}
