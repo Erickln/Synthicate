@@ -207,9 +207,10 @@ Each service's commands are filled in as that phase lands.
 ## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
 - A **Start party** click (`playVideo()` inside the click handler) starts playback with sound.
-- **Muted** autoplay without a gesture reached PLAYING. It then paused, most likely from a click inside the iframe.
-- In a **hidden tab**, ENDED → `loadVideoById` → PLAYING worked within 0.55 s. JS timers weren't throttled in about 15 s hidden; Chrome throttles timers to roughly once a minute after 5+ min hidden.
-- Not captured: unmuted no-gesture autoplay, exact `onError` codes, and TV browsers. None of these block the design.
+- **Muted** autoplay without a gesture works (confirmed on a re-run).
+- **Background tab:** hidden for 11.7 min, the player advanced ENDED → `loadVideoById` → PLAYING twice, including at about 7.6 min hidden. JS timers were never throttled (5.0 s heartbeat throughout), because Chrome exempts tabs that are playing audio.
+- Clicks or pauses inside the iframe can be detected: window `blur`, with the iframe as `activeElement`, plus a PAUSED the page didn't request.
+- Not captured: unmuted no-gesture autoplay and exact `onError` codes. Neither blocks the design. TV browsers are no longer relevant (the Host is a desktop PC). Discord Go Live capture is checked in the Phase 4 manual test.
 
 Resulting design rules for the Host view:
 - Require a **Start party** click before the first unmuted `playVideo()`.

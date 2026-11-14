@@ -47,10 +47,11 @@ The log panel prefixes every line with the time and `visible`/`hidden`. Use **Co
 |---|---|---|---|
 | 1 | Ad-free with Premium? | ✅ Yes (user-confirmed) | No pre-roll states or title changes before tracks |
 | 2a | Unmuted autoplay without click? | Not captured | Expect blocked on a fresh profile |
-| 2b | Muted autoplay without click? | ⚠️ **Started** (PLAYING reached), then paused at t=2.6 s | The old verdict said "BLOCKED" because it only checked the state at 5 s. The pause was most likely a click inside the iframe, which the old version couldn't detect. Re-run with the fixed page to confirm. |
+| 2b | Muted autoplay without click? | ✅ Yes (re-run of 2026-11-13, fixed page) | PLAYING at 20:42:39.9 with no gesture; the first iframe click came at 20:42:43.1. The earlier "BLOCKED" was the old verdict's mistake |
 | 2c | Start party click starts playback with sound? | ✅ Yes | `playVideo()` inside the click → PLAYING |
 | 3a | Advances in background tab? | ✅ Yes | ENDED → `loadVideoById` → PLAYING, all `[hidden]`, within 0.55 s |
-| 3b | Timers throttled while hidden? | Not within ~15 s | Heartbeat gaps stayed 5.0 s. Chrome's intensive throttling starts after **5+ min** hidden (not tested) |
+| 3b | Long background (5+ min)? | ✅ No throttling, advances fine | Hidden for **11.7 min**. Two ENDED → load → PLAYING advances, one at ~7.6 min hidden (past Chrome's 5-min intensive-throttling threshold). Heartbeat gap stayed 5.0 s throughout: audio-playing tabs are exempt |
+| 3d | Pause from inside the iframe detected? | ✅ Yes | "focus moved INTO the player iframe", then "PAUSED was NOT requested by page controls" |
 | 3c | Advances on TV browser? | Not tested | |
 | 4 | `onError` code for non-embeddable | Not captured | The app treats every code as "skip", so this doesn't block anything |
 
