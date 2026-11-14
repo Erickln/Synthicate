@@ -21,6 +21,15 @@ DemocraJam is a collaborative jukebox for parties. A Host creates a room and pla
 
 Expected scale: about 5 concurrent rooms, up to 50 guests each.
 
+## How it's used (deployment context)
+- **The Host is the owner's PC:** a desktop Chrome tab, signed in to YouTube Premium, **streamed to Discord (Go Live)** with its audio.
+- **Guests are remote friends.** They watch and listen on Discord and vote on the website from a phone *or* a desktop.
+
+What this means for each phase:
+- **Phase 4 (Host view):** design it as a **1080p stream canvas**: a large room code and QR (scannable from the stream), now playing, and up next. Keep host controls out of the way of the stream (a collapsible panel and keyboard shortcuts). Tip for the owner: if Discord shows a black window, turn off Chrome's hardware acceleration. Don't minimize the streamed window.
+- **Phase 5 (Guest view):** responsive for phone **and** desktop, not mobile-only. Guests hear the music late, through the Discord stream delay, but the site updates in real time.
+- **Phase 6 (deploy):** the Cloudflare Tunnel is **required**, because guests aren't on the LAN. LAN-only testing is for development only.
+
 ## Repo layout
 ```
 /search-service    Python FastAPI service (search + radio)
@@ -45,43 +54,91 @@ Expected scale: about 5 concurrent rooms, up to 50 guests each.
 - Rooms expire 12 h after creation or last activity. The Host can close a room manually.
 - Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
 - Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. A guest can have at most 3 pending songs they added.
-- **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt`.
+- **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt` → insertion order (`seq`).
 - Search drops tracks longer than 10 minutes. The Go layer rate-limits and caches search results.
 - When the queue is empty, the backend asks for radio tracks based on the last played song and queues them as autoplay items (0 votes, not counted toward any cap).
-- Host-only actions: skip, remove song, pause/resume, ban guest, lock/unlock queue.
+- Host-only actions: skip, remove song, pause/resume, ban guest, lock/unlock queue, close room.
+- **Decisions made in Phase 3:**
+  - The lock blocks **adding** songs only; voting stays open.
+  - The host is exempt from the cap and the lock.
+  - A ban removes the guest's pending songs and votes, kicks them, and blocks rejoining (it can be evaded by clearing localStorage, which is accepted).
+  - A new host tab replaces the old one.
+  - Adding a song that's already queued as autoplay **promotes** it to a real request (the cap applies).
 
-## WebSocket contract (DRAFT — finalized in Phase 3)
-Endpoint: `GET /ws?room={code}`. Every message is `{ "type": string, "payload": object }`. These are mirrored as TypeScript types in `frontend/src/types/ws.ts`.
+## WebSocket contract (final, Phase 3; source: `backend/internal/hub/protocol.go`)
+Endpoint: `GET /ws?room={code}`. The room is checked *before* the upgrade: `400 invalid_room_code` / `404 room_not_found` are plain HTTP JSON errors.
 
-Shared shapes:
+**Origin:** with `ALLOWED_ORIGINS` set, the Origin must be in that list. Otherwise it must match the Host header. A missing Origin (non-browser clients) is allowed.
+
+Envelope (both directions): `{ "type": string, "payload": object, "requestId"?: string }`. A client-sent `requestId` is echoed in the `error` it causes. These are mirrored as TypeScript types in `frontend/src/types/ws.ts`.
+
 ```ts
 Song      = { videoId, title, artist, thumbnail, durationSeconds }
-QueueItem = { id, song: Song, addedBy: { guestId, nickname? } | null, votes: number,
-              votedByMe: boolean, isAutoplay: boolean, addedAt: string /* ISO */ }
+QueueItem = { id, song: Song, addedBy: { publicId, nickname? } | null /* null = autoplay */,
+              votes: number, votedByMe: boolean, addedByMe: boolean,
+              isAutoplay: boolean, addedAt: string /* ISO */ }
 ```
 
+**Guest IDs are secret.** They work as credentials, since they carry a guest's votes and songs. Other clients only ever see `publicId`, the first 12 hex characters of `sha256(roomCode + ":" + guestId)`.
+
+**Connection lifecycle:**
+1. The first message must be `join_room`, within 10 s.
+2. On join, the server sends `joined`, then a snapshot: `queue_updated`, `now_playing`, `host_status`.
+3. The server pings every 54 s and closes connections that go silent for 60 s. The browser answers pings automatically, so no JS timers are needed.
+4. Limits: 10 msg/s (burst 20) per connection, a 4 KB max message size, and 100 connections per room.
+
 Client → server:
-| type | payload | who |
-|---|---|---|
-| `join_room` | `{ guestId, nickname?, hostToken? }` | all |
-| `add_song` | `{ song: Song }` | guest |
-| `toggle_vote` | `{ itemId }` | guest |
-| `song_error` | `{ itemId, errorCode }` | host |
-| `host_pop_next` | `{}` | host |
-| `host_skip` | `{}` | host |
-| `host_remove_song` | `{ itemId }` | host |
-| `host_pause` / `host_resume` | `{}` | host |
-| `host_ban_guest` | `{ guestId }` | host |
-| `host_lock_queue` | `{ locked: boolean }` | host |
+| type | payload | who | notes |
+|---|---|---|---|
+| `join_room` | `{ guestId, nickname?, hostToken? }` | all | `guestId`: 8–64 chars `[A-Za-z0-9-]`. Nickname is trimmed, control characters removed, max 24 chars. |
+| `add_song` | `{ song: Song }` | all | Song is validated: 11-char id, title and artist ≤ 200 chars, 1–600 s, https thumbnail from ytimg/googleusercontent/ggpht |
+| `toggle_vote` | `{ itemId }` | all | allowed while locked |
+| `song_error` | `{ itemId, errorCode }` | host | skips the song; its adder gets `error song_unplayable` |
+| `host_pop_next` | `{ currentItemId }` (`""` if nothing is playing) | host | send on ENDED. **Idempotent:** ignored unless it matches what's playing, and the host then gets a resync `now_playing` |
+| `host_skip` | `{ currentItemId }` | host | same guard |
+| `host_remove_song` | `{ itemId }` | host | |
+| `host_pause` / `host_resume` | `{}` | host | also send when the host pauses inside the iframe |
+| `host_ban_guest` | `{ publicId }` | host | |
+| `host_lock_queue` | `{ locked }` | host | |
+| `host_close_room` | `{}` | host | deletes the room |
 
 Server → client:
-| type | payload |
-|---|---|
-| `queue_updated` | `{ queue: QueueItem[], locked: boolean }` |
-| `now_playing` | `{ item: QueueItem \| null, paused: boolean }` |
-| `host_status` | `{ connected: boolean }` |
-| `room_closed` | `{ reason: string }` |
-| `error` | `{ code: string, message: string }` (codes such as `cap_reached`, `queue_locked`, `banned`, `not_host`, `song_unplayable`) |
+| type | payload | when |
+|---|---|---|
+| `joined` | `{ role: "host"\|"guest", publicId, code }` | first message after a successful join |
+| `queue_updated` | `{ queue: QueueItem[], locked }` | snapshot, and after every queue change (personalized per client) |
+| `now_playing` | `{ item: QueueItem \| null, paused }` | snapshot, and after every play-state change |
+| `host_status` | `{ connected }` | snapshot. A disconnect is only announced after `HOST_GRACE` (3 s), so a refresh doesn't flash the banner |
+| `room_closed` | `{ reason: "closed_by_host" \| "expired" }` | then the server closes the connection with 4004 |
+| `error` | `{ code, message, requestId? }` | |
+
+When the queue changes, `queue_updated` is sent **before** `now_playing`.
+
+Error codes:
+- **Connection:** `invalid_message`, `not_joined`, `already_joined`, `invalid_host_token`, `host_replaced`, `banned`, `room_full`, `room_not_found`, `rate_limited`, `internal_error`
+- **Permissions:** `not_host`
+- **Queue:** `queue_locked`, `cap_reached`, `already_playing`, `already_voted`, `item_not_found`, `invalid_song`
+- **Playback:** `song_unplayable`
+
+**Close codes.** **4xxx means terminal: don't auto-reconnect.**
+- 4001 banned
+- 4002 host_replaced
+- 4003 invalid_host_token
+- 4004 room_closed
+- 4005 room_full
+- 4006 room_not_found
+- 4007 protocol error
+
+Any other close code means **reconnect with backoff**:
+- 1000 or 1006 (network)
+- 1001 (server restarting)
+- 1012 / 1013 (overloaded or too slow)
+
+**Server internals:**
+- **One actor goroutine per loaded room** (`hub.RoomHub`) applies messages serially. The pure rules live in `internal/room/rules.go`.
+- **Persistence is write-behind:** the latest snapshot goes to Mongo `ReplaceOne` with no upsert, so if the document is gone, the room is treated as expired.
+- **Unloading:** a room leaves memory after `ROOM_IDLE_UNLOAD` with no clients, and is reloaded from Mongo on the next join.
+- **Autoplay:** when the queue empties, radio is fetched in the background, seeded with the current song (or the last one played). It adds up to `AUTOPLAY_BATCH` items, skipping anything queued, playing, or in `recentlyPlayed` (the last 50). If nothing is playing, the first autoplay item starts immediately. A failure or an empty result waits 30 s before retrying.
 
 ## Search service API (internal, port 8000 in the container)
 Only the Go backend calls it. Every response is JSON.
@@ -120,6 +177,11 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 | `SEARCH_CACHE_MAX` | `500` |
 | `ROOM_TTL` | `12h` |
 | `LOG_LEVEL` | `info` |
+| `ALLOWED_ORIGINS` | empty (same-host check). Comma list, for example `http://localhost:5173` for Vite dev |
+| `HOST_GRACE` | `3s` |
+| `ROOM_IDLE_UNLOAD` | `2m` |
+| `MAX_CLIENTS_PER_ROOM` | `100` |
+| `AUTOPLAY_BATCH` | `5` |
 
 `cmd/server` loads `backend/.env` when it exists. Real env vars win over the file, and `${VAR}` references in it are expanded.
 
@@ -133,13 +195,14 @@ Each service's commands are filled in as that phase lands.
 | spike | — | manual | `cd spike && python3 -m http.server 8000` → http://localhost:8000/playback.html |
 | search-service | `docker build -t democrajam-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 democrajam-search` |
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
+| wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `npm run build` | `npm run lint` | `npm run dev` |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phases 0–2 done. Phase 3 is next.
+**Status:** Phases 0–3 done. Phase 4 is next.
 
 ## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.

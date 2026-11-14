@@ -30,6 +30,7 @@ type Deps struct {
 	Search    Searcher
 	PingMongo func(ctx context.Context) error
 	Logger    *slog.Logger
+	WS        http.Handler // GET /ws (WebSocket hub); optional
 
 	// Optional overrides (tests). Zero values use production defaults.
 	CreateLimiter *RateLimiter
@@ -65,6 +66,9 @@ func NewRouter(d Deps) http.Handler {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	})
 
+	if d.WS != nil {
+		r.Get("/ws", d.WS.ServeHTTP)
+	}
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", s.health)
 		r.With(d.CreateLimiter.Middleware).Post("/rooms", s.createRoom)

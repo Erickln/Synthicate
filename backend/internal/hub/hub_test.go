@@ -1,0 +1,809 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+)
+
+// ---------- fakes ----------
+
+type memStore struct {
+	mu      sync.Mutex
+	rooms   map[string]*room.Room
+	saves   int
+	deleted []string
+}
+
+func (m *memStore) GetByCode(_ context.Context, code string) (*room.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rm, ok := m.rooms[code]
+	if !ok {
+		return nil, room.ErrNotFound
+	}
+	return rm.Clone(), nil
+}
+
+func (m *memStore) Save(_ context.Context, rm *room.Room) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.rooms[rm.RoomCode]; !ok {
+		return room.ErrNotFound
+	}
+	m.rooms[rm.RoomCode] = rm.Clone()
+	m.saves++
+	return nil
+}
+
+func (m *memStore) Delete(_ context.Context, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.rooms, code)
+	m.deleted = append(m.deleted, code)
+	return nil
+}
+
+func (m *memStore) snapshot(code string) *room.Room {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rm, ok := m.rooms[code]; ok {
+		return rm.Clone()
+	}
+	return nil
+}
+
+type fakeRadio struct {
+	mu    sync.Mutex
+	songs []room.Song
+	err   error
+	seeds []string
+	gate  chan struct{} // if non-nil, Radio waits for it
+}
+
+func (f *fakeRadio) Radio(ctx context.Context, videoID string, _ int) ([]room.Song, error) {
+	f.mu.Lock()
+	f.seeds = append(f.seeds, videoID)
+	gate, songs, err := f.gate, f.songs, f.err
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return songs, err
+}
+
+func (f *fakeRadio) seedList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.seeds...)
+}
+
+// ---------- harness ----------
+
+const testCode = "ABCD"
+
+type env struct {
+	t     *testing.T
+	hub   *Hub
+	srv   *httptest.Server
+	store *memStore
+	radio *fakeRadio
+	token string
+}
+
+func newEnv(t *testing.T, mutate ...func(*Options)) *env {
+	t.Helper()
+	token := room.NewHostToken()
+	now := time.Now().UTC()
+	rm := &room.Room{RoomCode: testCode, HostTokenHash: room.HashToken(token), CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	normalize(rm)
+	store := &memStore{rooms: map[string]*room.Room{testCode: rm}}
+	radio := &fakeRadio{}
+	opts := Options{
+		HostGrace:     150 * time.Millisecond,
+		IdleUnload:    300 * time.Millisecond,
+		ExpiryCheck:   50 * time.Millisecond,
+		RefillBackoff: 50 * time.Millisecond,
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, m := range mutate {
+		m(&opts)
+	}
+	h := New(store, radio, opts)
+	srv := httptest.NewServer(h.Handler())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+		srv.Close()
+	})
+	return &env{t: t, hub: h, srv: srv, store: store, radio: radio, token: token}
+}
+
+type inMsg struct {
+	Envelope
+	raw       []byte
+	closed    bool // the connection ended; closeCode is set
+	closeCode int  // websocket close code, or -1 for a non-close error
+}
+
+type wsc struct {
+	t        *testing.T
+	name     string
+	conn     *websocket.Conn
+	msgs     chan inMsg // messages and, last, the close event, in arrival order
+	publicID string
+}
+
+func (e *env) wsURL() string {
+	return "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/?room=" + testCode
+}
+
+// dialRaw connects without joining.
+func (e *env) dialRaw(name string) *wsc {
+	e.t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial(e.wsURL(), nil)
+	if err != nil {
+		e.t.Fatalf("%s dial: %v (resp=%v)", name, err, resp)
+	}
+	c := &wsc{t: e.t, name: name, conn: conn, msgs: make(chan inMsg, 512)}
+	go func() {
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				code := -1
+				var ce *websocket.CloseError
+				if errors.As(err, &ce) {
+					code = ce.Code
+				}
+				c.msgs <- inMsg{closed: true, closeCode: code}
+				return
+			}
+			var m inMsg
+			_ = json.Unmarshal(data, &m.Envelope)
+			m.raw = data
+			c.msgs <- m
+		}
+	}()
+	e.t.Cleanup(func() { _ = conn.Close() })
+	return c
+}
+
+// join connects, sends join_room, and waits for `joined` (the snapshot messages stay queued).
+func (e *env) join(name, token string) *wsc {
+	e.t.Helper()
+	c := e.dialRaw(name)
+	c.send(TypeJoinRoom, JoinPayload{GuestID: "guest-" + name + "-0000", Nickname: name, HostToken: token}, "")
+	var j JoinedPayload
+	c.expectPayload(TypeJoined, &j)
+	c.publicID = j.PublicID
+	return c
+}
+
+func (e *env) host() *wsc { return e.join("host", e.token) }
+
+func (c *wsc) send(msgType string, payload any, reqID string) {
+	c.t.Helper()
+	env := map[string]any{"type": msgType, "payload": payload}
+	if reqID != "" {
+		env["requestId"] = reqID
+	}
+	if err := c.conn.WriteJSON(env); err != nil {
+		c.t.Fatalf("%s send %s: %v", c.name, msgType, err)
+	}
+}
+
+const waitFor = 2 * time.Second
+
+// next returns the next message or close event; it fails the test on timeout.
+func (c *wsc) next(what string, deadline <-chan time.Time) inMsg {
+	c.t.Helper()
+	select {
+	case m := <-c.msgs:
+		return m
+	case <-deadline:
+		c.t.Fatalf("%s: timed out waiting for %s", c.name, what)
+	}
+	return inMsg{}
+}
+
+// expectMatch skips messages until one of msgType satisfies pred.
+func (c *wsc) expectMatch(msgType, desc string, pred func(inMsg) bool) inMsg {
+	c.t.Helper()
+	deadline := time.After(waitFor)
+	for {
+		m := c.next(msgType+" "+desc, deadline)
+		if m.closed {
+			c.t.Fatalf("%s: connection closed (%d) while waiting for %s %s", c.name, m.closeCode, msgType, desc)
+		}
+		if m.Type == msgType && pred(m) {
+			return m
+		}
+	}
+}
+
+func (c *wsc) expect(msgType string) inMsg {
+	c.t.Helper()
+	return c.expectMatch(msgType, "", func(inMsg) bool { return true })
+}
+
+func (c *wsc) expectPayload(msgType string, v any) inMsg {
+	c.t.Helper()
+	m := c.expect(msgType)
+	if err := json.Unmarshal(m.Payload, v); err != nil {
+		c.t.Fatalf("%s: bad %s payload %s: %v", c.name, msgType, m.Payload, err)
+	}
+	return m
+}
+
+// expectQueue waits for a queue_updated satisfying pred.
+func (c *wsc) expectQueue(desc string, pred func(QueueUpdatedPayload) bool) QueueUpdatedPayload {
+	c.t.Helper()
+	var p QueueUpdatedPayload
+	c.expectMatch(TypeQueueUpdated, desc, func(m inMsg) bool {
+		p = QueueUpdatedPayload{}
+		_ = json.Unmarshal(m.Payload, &p)
+		return pred(p)
+	})
+	return p
+}
+
+func (c *wsc) expectNowPlaying(desc string, pred func(NowPlayingPayload) bool) NowPlayingPayload {
+	c.t.Helper()
+	var p NowPlayingPayload
+	c.expectMatch(TypeNowPlaying, desc, func(m inMsg) bool {
+		p = NowPlayingPayload{}
+		_ = json.Unmarshal(m.Payload, &p)
+		return pred(p)
+	})
+	return p
+}
+
+// expectError waits for the next error message and checks its code.
+func (c *wsc) expectError(code string) ErrorPayload {
+	c.t.Helper()
+	var p ErrorPayload
+	m := c.expect(TypeError)
+	_ = json.Unmarshal(m.Payload, &p)
+	if p.Code != code {
+		c.t.Fatalf("%s: got error %q (%s), want %q", c.name, p.Code, p.Message, code)
+	}
+	return p
+}
+
+// expectClose skips messages until the connection closes, and checks the close code.
+func (c *wsc) expectClose(code int) {
+	c.t.Helper()
+	deadline := time.After(waitFor)
+	for {
+		m := c.next(fmt.Sprintf("close %d", code), deadline)
+		if !m.closed {
+			continue
+		}
+		if m.closeCode != code {
+			c.t.Fatalf("%s: close code %d, want %d", c.name, m.closeCode, code)
+		}
+		return
+	}
+}
+
+// expectNo asserts no message of msgType arrives within d.
+func (c *wsc) expectNo(msgType string, d time.Duration) {
+	c.t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case m := <-c.msgs:
+			if !m.closed && m.Type == msgType {
+				c.t.Fatalf("%s: unexpected %s: %s", c.name, msgType, m.Payload)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func song(id string) room.Song {
+	return room.Song{VideoID: (id + "___________")[:11], Title: "Song " + id, Artist: "A", DurationSeconds: 180}
+}
+
+func titles(q QueueUpdatedPayload) string {
+	out := make([]string, len(q.Queue))
+	for i, it := range q.Queue {
+		out[i] = it.Song.Title
+	}
+	return strings.Join(out, ",")
+}
+
+func hasTitles(want string) func(QueueUpdatedPayload) bool {
+	return func(q QueueUpdatedPayload) bool { return titles(q) == want }
+}
+
+func eventually(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitFor)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out: %s", desc)
+}
+
+// ---------- tests ----------
+
+func TestJoinSnapshot(t *testing.T) {
+	e := newEnv(t)
+	g := e.join("ann", "")
+	var q QueueUpdatedPayload
+	g.expectPayload(TypeQueueUpdated, &q)
+	var np NowPlayingPayload
+	g.expectPayload(TypeNowPlaying, &np)
+	var hs HostStatusPayload
+	g.expectPayload(TypeHostStatus, &hs)
+	if len(q.Queue) != 0 || q.Locked || np.Item != nil || hs.Connected {
+		t.Fatalf("snapshot: q=%+v np=%+v hs=%+v", q, np, hs)
+	}
+	if g.publicID != room.PublicID(testCode, "guest-ann-0000") {
+		t.Errorf("publicId = %q", g.publicID)
+	}
+	// Host joining announces itself to existing guests.
+	h := e.host()
+	var hj HostStatusPayload
+	g.expectPayload(TypeHostStatus, &hj)
+	if !hj.Connected {
+		t.Error("guest not told host connected")
+	}
+	_ = h
+}
+
+func TestAddSongBroadcastsPersonalizedQueueWithoutLeakingIDs(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a := e.join("ann", "")
+	b := e.join("bob", "")
+	a.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+
+	qa := a.expectQueue("ann sees s1", hasTitles("Song s1"))
+	qb := b.expectQueue("bob sees s1", hasTitles("Song s1"))
+	h.expectQueue("host sees s1", hasTitles("Song s1"))
+	ia, ib := qa.Queue[0], qb.Queue[0]
+	if !ia.AddedByMe || !ia.VotedByMe || ia.Votes != 1 {
+		t.Errorf("ann view: %+v", ia)
+	}
+	if ib.AddedByMe || ib.VotedByMe || ib.Votes != 1 {
+		t.Errorf("bob view: %+v", ib)
+	}
+	if ib.AddedBy == nil || ib.AddedBy.PublicID != a.publicID || ib.AddedBy.Nickname != "ann" {
+		t.Errorf("addedBy = %+v", ib.AddedBy)
+	}
+
+	// Bob adds the same song -> upvote; ann's view shows 2 votes.
+	b.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	m := a.expect(TypeQueueUpdated)
+	if strings.Contains(string(m.raw), "guest-ann") || strings.Contains(string(m.raw), "guest-bob") {
+		t.Fatalf("raw guest IDs leaked: %s", m.raw)
+	}
+	var q QueueUpdatedPayload
+	_ = json.Unmarshal(m.Payload, &q)
+	if q.Queue[0].Votes != 2 {
+		t.Errorf("votes = %d, want 2", q.Queue[0].Votes)
+	}
+}
+
+func TestVotesReorderQueue(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a, b, c := e.join("ann", ""), e.join("bob", ""), e.join("cid", "")
+	a.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("s1", hasTitles("Song s1"))
+	b.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	q := h.expectQueue("s1,s2", hasTitles("Song s1,Song s2"))
+	s2 := q.Queue[1].ID
+	c.send(TypeToggleVote, ItemPayload{ItemID: s2}, "")
+	h.expectQueue("s2 first", hasTitles("Song s2,Song s1"))
+	c.send(TypeToggleVote, ItemPayload{ItemID: s2}, "") // toggle off
+	h.expectQueue("back to s1 first", hasTitles("Song s1,Song s2"))
+	c.send(TypeToggleVote, ItemPayload{ItemID: "nope"}, "v1")
+	if p := c.expectError(room.CodeItemNotFound); p.RequestID != "v1" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+}
+
+func TestPopNextIsIdempotent(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	h.expectQueue("s1,s2", hasTitles("Song s1,Song s2"))
+
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: ""}, "")
+	// Server order per change: queue_updated, then now_playing.
+	g.expectQueue("s2 left", hasTitles("Song s2"))
+	np := g.expectNowPlaying("s1 playing", func(p NowPlayingPayload) bool { return p.Item != nil })
+	if np.Item.Song.Title != "Song s1" {
+		t.Fatalf("now playing %q", np.Item.Song.Title)
+	}
+	h.expectNowPlaying("host s1", func(p NowPlayingPayload) bool { return p.Item != nil })
+
+	// Duplicate ENDED (stale id "") must not skip s1: host gets a resync, guests get nothing.
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: ""}, "")
+	resync := h.expectNowPlaying("resync", func(NowPlayingPayload) bool { return true })
+	if resync.Item == nil || resync.Item.ID != np.Item.ID {
+		t.Fatalf("resync = %+v", resync.Item)
+	}
+	g.expectNo(TypeNowPlaying, 150*time.Millisecond)
+
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: np.Item.ID}, "")
+	g.expectNowPlaying("s2 playing", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.Title == "Song s2" })
+}
+
+func TestCapAndLockErrorsEchoRequestID(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a, b := e.join("ann", ""), e.join("bob", "")
+	for i := 1; i <= 3; i++ {
+		a.send(TypeAddSong, AddSongPayload{Song: song(fmt.Sprintf("a%d", i))}, "")
+	}
+	h.expectQueue("3 songs", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 3 })
+	a.send(TypeAddSong, AddSongPayload{Song: song("a4")}, "req-4")
+	if p := a.expectError(room.CodeCapReached); p.RequestID != "req-4" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+
+	h.send(TypeHostLockQueue, LockPayload{Locked: true}, "")
+	b.expectQueue("locked", func(q QueueUpdatedPayload) bool { return q.Locked })
+	b.send(TypeAddSong, AddSongPayload{Song: song("b1")}, "req-b")
+	if p := b.expectError(room.CodeQueueLocked); p.RequestID != "req-b" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+	// Voting still works while locked.
+	q := h.expectQueue("locked (host view)", func(q QueueUpdatedPayload) bool { return q.Locked })
+	b.send(TypeToggleVote, ItemPayload{ItemID: q.Queue[2].ID}, "")
+	b.expectQueue("vote while locked", func(q QueueUpdatedPayload) bool { return q.Queue[0].VotedByMe })
+
+	// Invalid song (too long) is rejected.
+	long := song("x")
+	long.DurationSeconds = 601
+	h.send(TypeAddSong, AddSongPayload{Song: long}, "")
+	h.expectError(room.CodeInvalidSong)
+}
+
+func TestGuestCannotUseHostCommands(t *testing.T) {
+	e := newEnv(t)
+	g := e.join("ann", "")
+	for _, typ := range []string{TypeHostSkip, TypeHostPopNext, TypeHostCloseRoom, TypeHostLockQueue, TypeSongError, TypeHostBanGuest} {
+		g.send(typ, map[string]any{}, "r-"+typ)
+		if p := g.expectError(CodeNotHost); p.RequestID != "r-"+typ {
+			t.Errorf("%s: requestId %q", typ, p.RequestID)
+		}
+	}
+}
+
+func TestInvalidHostToken(t *testing.T) {
+	e := newEnv(t)
+	c := e.dialRaw("fake")
+	c.send(TypeJoinRoom, JoinPayload{GuestID: "guest-fake-0000", HostToken: "not-the-token"}, "")
+	c.expectError(CodeInvalidHostToken)
+	c.expectClose(CloseInvalidHostToken)
+}
+
+func TestSecondHostReplacesFirst(t *testing.T) {
+	e := newEnv(t)
+	h1 := e.host()
+	g := e.join("ann", "")
+	g.expect(TypeHostStatus) // snapshot: connected
+	h2 := e.join("host2", e.token)
+	h1.expectError(CodeHostReplaced)
+	h1.expectClose(CloseHostReplaced)
+	g.expectNo(TypeHostStatus, 300*time.Millisecond) // no disconnect flash
+	h2.send(TypeHostPause, struct{}{}, "")
+	g.expectNowPlaying("paused by new host", func(p NowPlayingPayload) bool { return p.Paused })
+}
+
+func TestHostDisconnectGraceAndReconnect(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	var hs HostStatusPayload
+	g.expectPayload(TypeHostStatus, &hs)
+	if !hs.Connected {
+		t.Fatal("host should be connected")
+	}
+	_ = h.conn.Close()
+	g.expectNo(TypeHostStatus, 80*time.Millisecond) // still within the 150ms grace
+	g.expectPayload(TypeHostStatus, &hs)
+	if hs.Connected {
+		t.Fatal("expected host disconnected after grace")
+	}
+	e.host()
+	g.expectPayload(TypeHostStatus, &hs)
+	if !hs.Connected {
+		t.Fatal("expected host reconnected")
+	}
+
+	// A quick refresh (reconnect within the grace) shows nothing to guests.
+	h2 := e.host()
+	_ = h2
+	g.expectNo(TypeHostStatus, 300*time.Millisecond)
+}
+
+func TestAutoplayRefillWhenQueueEmpties(t *testing.T) {
+	e := newEnv(t)
+	e.radio.songs = []room.Song{song("r1"), song("r2"), song("r3")}
+	h := e.host()
+	g := e.join("ann", "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("s1", hasTitles("Song s1"))
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := h.expectNowPlaying("s1", func(p NowPlayingPayload) bool { return p.Item != nil })
+
+	// Queue is now empty -> radio seeded with the playing song -> autoplay items appear.
+	q := g.expectQueue("autoplay items", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 3 })
+	for _, it := range q.Queue {
+		if !it.IsAutoplay || it.AddedBy != nil || it.Votes != 0 {
+			t.Errorf("bad autoplay item %+v", it)
+		}
+	}
+	if seeds := e.radio.seedList(); len(seeds) != 1 || seeds[0] != song("s1").VideoID {
+		t.Errorf("radio seeds = %v", seeds)
+	}
+	// A real request still outranks autoplay.
+	g.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	q = g.expectQueue("real first", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 4 })
+	if q.Queue[0].Song.Title != "Song s2" {
+		t.Errorf("order = %s", titles(q))
+	}
+	_ = np
+}
+
+func TestAutoplayResumesPlaybackWhenIdle(t *testing.T) {
+	e := newEnv(t)
+	gate := make(chan struct{})
+	e.radio.gate = gate
+	e.radio.songs = []room.Song{song("r1")}
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("s1", hasTitles("Song s1"))
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := h.expectNowPlaying("s1", func(p NowPlayingPayload) bool { return p.Item != nil })
+	// s1 ends while the radio call is still in flight -> nothing playing.
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: np.Item.ID}, "")
+	h.expectNowPlaying("idle", func(p NowPlayingPayload) bool { return p.Item == nil })
+	close(gate)
+	auto := h.expectNowPlaying("autoplay starts", func(p NowPlayingPayload) bool { return p.Item != nil })
+	if !auto.Item.IsAutoplay || auto.Item.Song.Title != "Song r1" {
+		t.Errorf("now playing %+v", auto.Item)
+	}
+}
+
+func TestRadioFailureBacksOff(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.RefillBackoff = time.Hour })
+	e.radio.err = errors.New("youtube down")
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	h.expectNowPlaying("s1", func(p NowPlayingPayload) bool { return p.Item != nil })
+	eventually(t, "one radio call", func() bool { return len(e.radio.seedList()) == 1 })
+	for i := 0; i < 5; i++ { // more commands must not hammer the radio
+		h.send(TypeHostPause, struct{}{}, "")
+		h.send(TypeHostResume, struct{}{}, "")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(e.radio.seedList()); n != 1 {
+		t.Errorf("radio called %d times, want 1 (backoff)", n)
+	}
+}
+
+func TestSongErrorSkipsAndNotifiesAdder(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a, b := e.join("ann", ""), e.join("bob", "")
+	a.send(TypeAddSong, AddSongPayload{Song: song("bad")}, "")
+	h.expectQueue("bad", hasTitles("Song bad"))
+	b.send(TypeAddSong, AddSongPayload{Song: song("good")}, "")
+	h.expectQueue("bad,good", hasTitles("Song bad,Song good"))
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := h.expectNowPlaying("bad", func(p NowPlayingPayload) bool { return p.Item != nil })
+
+	h.send(TypeSongError, SongErrorPayload{ItemID: np.Item.ID, ErrorCode: 150}, "")
+	p := a.expectError(CodeSongUnplayable)
+	if !strings.Contains(p.Message, "Song bad") {
+		t.Errorf("message = %q", p.Message)
+	}
+	b.expectNowPlaying("good", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.Title == "Song good" })
+	b.expectNo(TypeError, 100*time.Millisecond)
+	eventually(t, "refund persisted", func() bool {
+		s := e.store.snapshot(testCode)
+		return s != nil && s.PlayedCounts["guest-ann-0000"] == 0 && s.PlayedCounts["guest-bob-0000"] == 1
+	})
+}
+
+func TestBanKicksAndBlocksRejoin(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	troll := e.join("troll", "")
+	troll.send(TypeAddSong, AddSongPayload{Song: song("t1")}, "")
+	h.expectQueue("t1", hasTitles("Song t1"))
+	h.send(TypeHostBanGuest, BanPayload{PublicID: troll.publicID}, "")
+	troll.expectError(CodeBanned)
+	troll.expectClose(CloseBanned)
+	h.expectQueue("songs removed", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+
+	again := e.dialRaw("troll")
+	again.send(TypeJoinRoom, JoinPayload{GuestID: "guest-troll-0000"}, "")
+	again.expectError(CodeBanned)
+	again.expectClose(CloseBanned)
+
+	h.send(TypeHostBanGuest, BanPayload{PublicID: h.publicID}, "")
+	h.expectError(CodeInvalidMessage) // can't ban yourself
+}
+
+func TestCloseRoom(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	h.send(TypeHostCloseRoom, struct{}{}, "")
+	var rc RoomClosedPayload
+	g.expectPayload(TypeRoomClosed, &rc)
+	if rc.Reason != ReasonClosedByHost {
+		t.Errorf("reason = %q", rc.Reason)
+	}
+	g.expectClose(CloseRoomClosed)
+	h.expectClose(CloseRoomClosed)
+	eventually(t, "room unloaded and deleted", func() bool { return e.hub.ActiveRooms() == 0 && e.store.snapshot(testCode) == nil })
+
+	resp, err := http.Get(e.srv.URL + "/?room=" + testCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status after close = %d", resp.StatusCode)
+	}
+}
+
+func TestRoomExpiresWhileLoaded(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.RoomTTL = 200 * time.Millisecond })
+	g := e.join("ann", "") // join touches: expires in 200ms
+	var rc RoomClosedPayload
+	g.expectPayload(TypeRoomClosed, &rc)
+	if rc.Reason != ReasonExpired {
+		t.Errorf("reason = %q", rc.Reason)
+	}
+	g.expectClose(CloseRoomClosed)
+}
+
+func TestProtocolErrors(t *testing.T) {
+	e := newEnv(t)
+	c := e.dialRaw("x")
+	c.send(TypeAddSong, AddSongPayload{Song: song("s")}, "")
+	c.expectError(CodeNotJoined)
+	c.expectClose(CloseProtocolError)
+
+	bad := e.dialRaw("y")
+	bad.send(TypeJoinRoom, JoinPayload{GuestID: "short"}, "")
+	bad.expectError(CodeInvalidMessage)
+	bad.expectClose(CloseProtocolError)
+
+	g := e.join("ann", "")
+	_ = g.conn.WriteMessage(websocket.TextMessage, []byte("not json"))
+	g.expectError(CodeInvalidMessage)
+	g.send("dance", struct{}{}, "")
+	g.expectError(CodeInvalidMessage)
+	g.send(TypeAddSong, nil, "")
+	g.expectError(CodeInvalidMessage)
+	g.send(TypeJoinRoom, JoinPayload{GuestID: "guest-ann-0000"}, "")
+	g.expectError(CodeAlreadyJoined)
+}
+
+func TestMessageRateLimit(t *testing.T) {
+	e := newEnv(t)
+	g := e.join("ann", "")
+	for i := 0; i < msgBurst+15; i++ {
+		g.send(TypeToggleVote, ItemPayload{ItemID: "x"}, "")
+	}
+	g.expectError(room.CodeItemNotFound) // allowed ones are processed...
+	// ...and the excess is rejected.
+	g.expectMatch(TypeError, "rate_limited", func(m inMsg) bool { return strings.Contains(string(m.Payload), CodeRateLimited) })
+}
+
+func TestHandlerRejectsBadRequests(t *testing.T) {
+	e := newEnv(t)
+	for path, want := range map[string]int{"/?room=xx": 400, "/?room=ZZZZ": 404, "/?room=AB0D": 400} {
+		resp, err := http.Get(e.srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+	// Cross-origin browser connections are refused.
+	hdr := http.Header{"Origin": {"https://evil.example.com"}}
+	if _, resp, err := websocket.DefaultDialer.Dial(e.wsURL(), hdr); err == nil || resp == nil || resp.StatusCode != 403 {
+		t.Errorf("cross-origin dial: err=%v resp=%v", err, resp)
+	}
+	// Same-origin is fine.
+	hdr = http.Header{"Origin": {e.srv.URL}}
+	conn, _, err := websocket.DefaultDialer.Dial(e.wsURL(), hdr)
+	if err != nil {
+		t.Fatalf("same-origin dial: %v", err)
+	}
+	conn.Close()
+}
+
+func TestAllowedOrigins(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.AllowedOrigins = []string{"http://localhost:5173"} })
+	if _, _, err := websocket.DefaultDialer.Dial(e.wsURL(), http.Header{"Origin": {"http://localhost:5173"}}); err != nil {
+		t.Errorf("allowed origin rejected: %v", err)
+	}
+	if _, resp, err := websocket.DefaultDialer.Dial(e.wsURL(), http.Header{"Origin": {e.srv.URL}}); err == nil || resp.StatusCode != 403 {
+		t.Errorf("origin outside the allow-list accepted")
+	}
+}
+
+func TestIdleUnloadFlushesAndReloads(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("keep")}, "")
+	h.expectQueue("keep", hasTitles("Song keep"))
+	_ = h.conn.Close()
+	eventually(t, "room unloaded", func() bool { return e.hub.ActiveRooms() == 0 })
+	if s := e.store.snapshot(testCode); s == nil || len(s.Queue) != 1 || s.Queue[0].Song.Title != "Song keep" {
+		t.Fatalf("flushed state = %+v", s)
+	}
+	g := e.join("ann", "")
+	g.expectQueue("reloaded", hasTitles("Song keep"))
+}
+
+func TestShutdownClosesWithGoingAway(t *testing.T) {
+	e := newEnv(t)
+	g := e.join("ann", "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	g.expectQueue("s1", hasTitles("Song s1"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := e.hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g.expectClose(websocket.CloseGoingAway)
+	if s := e.store.snapshot(testCode); s == nil || len(s.Queue) != 1 {
+		t.Fatalf("not flushed: %+v", s)
+	}
+}
+
+func TestSanitizeNickname(t *testing.T) {
+	cases := map[string]string{
+		"  Ann  ":               "Ann",
+		"a\x00b\nc":             "abc",
+		"two   spaces":          "two spaces",
+		strings.Repeat("x", 40): strings.Repeat("x", 24),
+		"ñandú 🎵 " + strings.Repeat("é", 30): "ñandú 🎵 " + strings.Repeat("é", 16), // 24 runes, not bytes
+	}
+	for in, want := range cases {
+		if got := sanitizeNickname(in); got != want {
+			t.Errorf("sanitizeNickname(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

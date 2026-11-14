@@ -30,6 +30,7 @@ type QueueItem struct {
 	Voters     []string  `bson:"voters"`
 	IsAutoplay bool      `bson:"isAutoplay"`
 	AddedAt    time.Time `bson:"addedAt"`
+	Seq        int64     `bson:"seq"` // per-room insertion order; final sort tie-break
 }
 
 // Room is the persisted state of one party. It is never serialized to clients directly.
@@ -40,11 +41,43 @@ type Room struct {
 	Queue             []QueueItem    `bson:"queue"`
 	NowPlaying        *QueueItem     `bson:"nowPlaying,omitempty"`
 	LastPlayedVideoID string         `bson:"lastPlayedVideoId,omitempty"`
-	PlayedCounts      map[string]int `bson:"playedCounts"`
-	BannedGuests      []string       `bson:"bannedGuests"`
+	RecentlyPlayed    []string       `bson:"recentlyPlayed"` // videoIds, oldest first; keeps radio from looping
+	PlayedCounts      map[string]int `bson:"playedCounts"`   // guestId -> songs played (fairness tie-break)
+	BannedGuests      []string       `bson:"bannedGuests"`   // public IDs (see PublicID)
 	Locked            bool           `bson:"locked"`
 	Paused            bool           `bson:"paused"`
+	NextSeq           int64          `bson:"nextSeq"`
 	CreatedAt         time.Time      `bson:"createdAt"`
 	UpdatedAt         time.Time      `bson:"updatedAt"`
 	ExpiresAt         time.Time      `bson:"expiresAt"`
+}
+
+// Clone returns a deep copy, safe to hand to another goroutine (e.g. the persister).
+func (r *Room) Clone() *Room {
+	c := *r
+	c.Queue = make([]QueueItem, len(r.Queue))
+	for i := range r.Queue {
+		c.Queue[i] = r.Queue[i].clone()
+	}
+	if r.NowPlaying != nil {
+		np := r.NowPlaying.clone()
+		c.NowPlaying = &np
+	}
+	c.RecentlyPlayed = append([]string{}, r.RecentlyPlayed...)
+	c.BannedGuests = append([]string{}, r.BannedGuests...)
+	c.PlayedCounts = make(map[string]int, len(r.PlayedCounts))
+	for k, v := range r.PlayedCounts {
+		c.PlayedCounts[k] = v
+	}
+	return &c
+}
+
+func (q QueueItem) clone() QueueItem {
+	c := q
+	c.Voters = append([]string{}, q.Voters...)
+	if q.AddedBy != nil {
+		g := *q.AddedBy
+		c.AddedBy = &g
+	}
+	return c
 }

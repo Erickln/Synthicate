@@ -158,3 +158,42 @@ func TestRepositoryTouchExtendsExpiry(t *testing.T) {
 		t.Errorf("Touch(missing) err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestRepositorySaveAndDelete(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	rm, _, err := repo.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := seqIDs()
+	if err := rm.AddSong(Actor{GuestID: "guest-a", Nickname: "A"}, song("s1"), t0, ids); err != nil {
+		t.Fatal(err)
+	}
+	rm.Advance(false)
+	rm.Locked = true
+	if err := repo.Save(ctx, rm); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetByCode(ctx, rm.RoomCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NowPlaying == nil || got.NowPlaying.Song.VideoID != song("s1").VideoID || !got.Locked ||
+		got.PlayedCounts["guest-a"] != 1 || got.NowPlaying.AddedBy.Nickname != "A" || got.NextSeq != 1 {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+
+	if err := repo.Delete(ctx, rm.RoomCode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetByCode(ctx, rm.RoomCode); !errors.Is(err, ErrNotFound) {
+		t.Errorf("after delete: %v", err)
+	}
+	if err := repo.Save(ctx, rm); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Save on deleted room: %v, want ErrNotFound (no upsert)", err)
+	}
+	if err := repo.Delete(ctx, rm.RoomCode); err != nil {
+		t.Errorf("second delete: %v", err)
+	}
+}

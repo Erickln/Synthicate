@@ -41,15 +41,16 @@ func (r *Repository) Create(ctx context.Context) (*Room, string, error) {
 	now := r.now().Truncate(time.Millisecond) // Mongo stores ms precision; keep responses consistent
 	for range maxCodeAttempts {
 		rm := &Room{
-			ID:            bson.NewObjectID(),
-			RoomCode:      r.genCode(),
-			HostTokenHash: HashToken(token),
-			Queue:         []QueueItem{},
-			PlayedCounts:  map[string]int{},
-			BannedGuests:  []string{},
-			CreatedAt:     now,
-			UpdatedAt:     now,
-			ExpiresAt:     now.Add(r.ttl),
+			ID:             bson.NewObjectID(),
+			RoomCode:       r.genCode(),
+			HostTokenHash:  HashToken(token),
+			Queue:          []QueueItem{},
+			RecentlyPlayed: []string{},
+			PlayedCounts:   map[string]int{},
+			BannedGuests:   []string{},
+			CreatedAt:      now,
+			UpdatedAt:      now,
+			ExpiresAt:      now.Add(r.ttl),
 		}
 		_, err := r.coll.InsertOne(ctx, rm)
 		if err == nil {
@@ -73,6 +74,27 @@ func (r *Repository) GetByCode(ctx context.Context, code string) (*Room, error) 
 		return nil, fmt.Errorf("find room: %w", err)
 	}
 	return &rm, nil
+}
+
+// Save replaces the stored room with rm (matched by _id). It never upserts: if the document is
+// gone (TTL-expired or closed), it returns ErrNotFound.
+func (r *Repository) Save(ctx context.Context, rm *Room) error {
+	res, err := r.coll.ReplaceOne(ctx, bson.M{"_id": rm.ID}, rm)
+	if err != nil {
+		return fmt.Errorf("save room: %w", err)
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Delete removes a room (host closed it). Deleting a missing room is not an error.
+func (r *Repository) Delete(ctx context.Context, code string) error {
+	if _, err := r.coll.DeleteOne(ctx, bson.M{"roomCode": code}); err != nil {
+		return fmt.Errorf("delete room: %w", err)
+	}
+	return nil
 }
 
 // Touch records activity: it bumps updatedAt and pushes expiresAt to now+TTL.

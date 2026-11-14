@@ -15,6 +15,7 @@ import (
 
 	"github.com/Erickln/DemocraJam/backend/internal/api"
 	"github.com/Erickln/DemocraJam/backend/internal/config"
+	"github.com/Erickln/DemocraJam/backend/internal/hub"
 	"github.com/Erickln/DemocraJam/backend/internal/room"
 	"github.com/Erickln/DemocraJam/backend/internal/search"
 	"github.com/Erickln/DemocraJam/backend/internal/store"
@@ -55,8 +56,19 @@ func run() error {
 	logger.Info("mongo connected", "db", cfg.MongoDB)
 
 	searchClient := search.NewClient(cfg.SearchServiceURL, cfg.SearchTimeout, search.NewCache(cfg.SearchCacheTTL, cfg.SearchCacheMax))
+	rooms := room.NewRepository(db, cfg.RoomTTL)
+	wsHub := hub.New(rooms, searchClient, hub.Options{
+		RoomTTL:        cfg.RoomTTL,
+		HostGrace:      cfg.HostGrace,
+		IdleUnload:     cfg.RoomIdleUnload,
+		MaxClients:     cfg.MaxClientsPerRoom,
+		AutoplayBatch:  cfg.AutoplayBatch,
+		AllowedOrigins: cfg.AllowedOrigins,
+		Logger:         logger,
+	})
 	handler := api.NewRouter(api.Deps{
-		Rooms:     room.NewRepository(db, cfg.RoomTTL),
+		Rooms:     rooms,
+		WS:        wsHub.Handler(),
 		Search:    searchClient,
 		PingMongo: func(ctx context.Context) error { return store.Ping(ctx, client) },
 		Logger:    logger,
@@ -82,7 +94,12 @@ func run() error {
 	case <-ctx.Done():
 		logger.Info("shutting down")
 	}
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelShutdown()
-	return srv.Shutdown(shutdownCtx)
+	// Stop accepting requests, then disconnect WebSockets (1001: clients reconnect) and flush rooms.
+	err = srv.Shutdown(shutdownCtx)
+	if herr := wsHub.Shutdown(shutdownCtx); herr != nil {
+		logger.Error("hub shutdown incomplete", "err", herr)
+	}
+	return err
 }

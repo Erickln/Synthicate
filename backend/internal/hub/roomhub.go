@@ -1,0 +1,611 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+)
+
+// Actor commands.
+type (
+	cmdJoin struct {
+		c         *Client
+		hostToken string
+		reqID     string
+		reply     chan *joinError
+	}
+	cmdLeave   struct{ c *Client }
+	cmdMessage struct {
+		c   *Client
+		env Envelope
+	}
+	cmdNotify struct {
+		c   *Client
+		msg []byte
+	}
+	cmdRadio struct {
+		songs []room.Song
+		err   error
+	}
+	cmdStop struct{}
+)
+
+// RoomHub is the actor that owns one room's state. Only its run goroutine touches `room`,
+// `clients` and the timers, so none of them need locks.
+type RoomHub struct {
+	h    *Hub
+	code string
+	log  *slog.Logger
+
+	room    *room.Room
+	clients map[*Client]struct{}
+	host    *Client
+
+	hostAnnounced bool // what guests were last told about the host
+	graceTimer    *time.Timer
+	graceC        <-chan time.Time
+	idleTimer     *time.Timer
+	idleC         <-chan time.Time
+
+	refilling     bool
+	refillRetryAt time.Time
+
+	persist *persister
+	cmds    chan any
+	done    chan struct{}
+	ctx     context.Context // canceled when the actor stops (aborts in-flight radio calls)
+	cancel  context.CancelFunc
+}
+
+func newRoomHub(h *Hub, rm *room.Room) *RoomHub {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &RoomHub{
+		h:       h,
+		code:    rm.RoomCode,
+		log:     h.log.With("room", rm.RoomCode),
+		room:    rm,
+		clients: map[*Client]struct{}{},
+		persist: newPersister(h.store, h.log.With("room", rm.RoomCode)),
+		cmds:    make(chan any, 256),
+		done:    make(chan struct{}),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+}
+
+// post delivers a command unless the actor has stopped.
+func (rh *RoomHub) post(cmd any) {
+	select {
+	case rh.cmds <- cmd:
+	case <-rh.done:
+	}
+}
+
+func (rh *RoomHub) run() {
+	defer rh.h.wg.Done()
+	go rh.persist.run()
+	expiry := time.NewTicker(rh.h.opts.ExpiryCheck)
+	defer expiry.Stop()
+	rh.startIdle()
+
+	for {
+		select {
+		case cmd := <-rh.cmds:
+			if stop := rh.handle(cmd); stop {
+				return
+			}
+		case <-rh.graceC:
+			rh.graceC = nil
+			if rh.host == nil && rh.hostAnnounced {
+				rh.hostAnnounced = false
+				rh.broadcast(encode(TypeHostStatus, HostStatusPayload{Connected: false}))
+			}
+		case <-rh.idleC:
+			rh.idleC = nil
+			if len(rh.clients) == 0 {
+				rh.log.Info("room unloaded (idle)")
+				rh.stop(0, "")
+				return
+			}
+		case <-expiry.C:
+			if !rh.h.opts.Now().Before(rh.room.ExpiresAt) {
+				rh.log.Info("room expired")
+				rh.closeRoom(ReasonExpired)
+				return
+			}
+		case <-rh.persist.gone:
+			rh.log.Info("room document gone (TTL expired)")
+			rh.closeRoom(ReasonExpired)
+			return
+		}
+	}
+}
+
+// handle applies one command and reports whether the actor must exit.
+func (rh *RoomHub) handle(cmd any) bool {
+	switch c := cmd.(type) {
+	case cmdJoin:
+		rh.handleJoin(c)
+	case cmdLeave:
+		if _, ok := rh.clients[c.c]; ok {
+			rh.dropClient(c.c, nil, websocket.CloseNormalClosure, "")
+		}
+	case cmdNotify:
+		if _, ok := rh.clients[c.c]; ok {
+			rh.sendTo(c.c, c.msg)
+		}
+	case cmdMessage:
+		if _, ok := rh.clients[c.c]; !ok {
+			return false // replaced/kicked connection still draining
+		}
+		if stop := rh.handleMessage(c.c, c.env); stop {
+			return true
+		}
+	case cmdRadio:
+		rh.handleRadio(c)
+	case cmdStop:
+		rh.stop(websocket.CloseGoingAway, "server restarting")
+		return true
+	}
+	rh.maybeRefill()
+	return false
+}
+
+func (rh *RoomHub) handleJoin(j cmdJoin) {
+	r, c := rh.room, j.c
+	isHost := j.hostToken != ""
+	switch {
+	case isHost && !room.VerifyToken(j.hostToken, r.HostTokenHash):
+		j.reply <- &joinError{CodeInvalidHostToken, "host token is not valid for this room", CloseInvalidHostToken}
+		return
+	case !isHost && r.IsBanned(c.guestID):
+		j.reply <- &joinError{CodeBanned, "you were removed from this room by the host", CloseBanned}
+		return
+	case !isHost && len(rh.clients) >= rh.h.opts.MaxClients:
+		j.reply <- &joinError{CodeRoomFull, "this room is full", CloseRoomFull}
+		return
+	}
+	c.isHost = isHost
+	c.publicID = room.PublicID(rh.code, c.guestID)
+
+	if isHost {
+		if old := rh.host; old != nil {
+			rh.log.Info("host connection replaced")
+			rh.dropClient(old, errorMsg(CodeHostReplaced, "the host opened the room in another tab", ""), CloseHostReplaced, CodeHostReplaced)
+		}
+		rh.host = c
+		rh.stopGrace()
+	}
+	rh.clients[c] = struct{}{}
+	rh.stopIdle()
+	r.Touch(rh.h.opts.Now(), rh.h.opts.RoomTTL)
+	rh.persistNow()
+	j.reply <- nil
+
+	role := "guest"
+	if isHost {
+		role = "host"
+	}
+	rh.sendTo(c, encode(TypeJoined, JoinedPayload{Role: role, PublicID: c.publicID, Code: rh.code}))
+	rh.sendTo(c, rh.queueMsg(c))
+	rh.sendTo(c, rh.nowPlayingMsg(c))
+	if isHost && !rh.hostAnnounced {
+		rh.hostAnnounced = true
+		rh.broadcast(encode(TypeHostStatus, HostStatusPayload{Connected: true}))
+	} else {
+		rh.sendTo(c, encode(TypeHostStatus, HostStatusPayload{Connected: rh.hostAnnounced}))
+	}
+	rh.log.Info("client joined", "role", role, "publicId", c.publicID, "clients", len(rh.clients))
+}
+
+// handleMessage applies one client message. It returns true if the room was closed.
+func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
+	r := rh.room
+	opts := rh.h.opts
+	now := opts.Now()
+	actor := room.Actor{GuestID: c.guestID, Nickname: c.nickname, IsHost: c.isHost}
+	fail := func(code, msg string) { rh.sendTo(c, errorMsg(code, msg, env.RequestID)) }
+	failErr := func(err error) {
+		var re *room.RuleError
+		if errors.As(err, &re) {
+			fail(re.Code, re.Message)
+			return
+		}
+		fail(CodeInternal, "something went wrong")
+	}
+	decode := func(v any) bool {
+		if len(env.Payload) == 0 || string(env.Payload) == "null" || json.Unmarshal(env.Payload, v) != nil {
+			fail(CodeInvalidMessage, "invalid payload for "+env.Type)
+			return false
+		}
+		return true
+	}
+	isHostMsg := false
+	switch env.Type {
+	case TypeSongError, TypeHostPopNext, TypeHostSkip, TypeHostRemoveSong, TypeHostPause, TypeHostResume,
+		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom:
+		isHostMsg = true
+	}
+	if isHostMsg && !c.isHost {
+		fail(CodeNotHost, "only the host can do that")
+		return false
+	}
+
+	var queueChanged, nowChanged bool
+	switch env.Type {
+	case TypeJoinRoom:
+		fail(CodeAlreadyJoined, "already joined")
+
+	case TypeAddSong:
+		var p AddSongPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.AddSong(actor, p.Song, now, opts.NewID); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeToggleVote:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if _, err := r.ToggleVote(c.guestID, p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeHostPopNext, TypeHostSkip:
+		var p CurrentItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if !rh.isCurrent(p.CurrentItemID) {
+			// Stale or duplicate (e.g. a second ENDED event): don't skip anything, just resync.
+			rh.sendTo(c, rh.nowPlayingMsg(c))
+			return false
+		}
+		r.Advance(false)
+		queueChanged, nowChanged = true, true
+
+	case TypeSongError:
+		var p SongErrorPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.NowPlaying == nil || r.NowPlaying.ID != p.ItemID {
+			rh.sendTo(c, rh.nowPlayingMsg(c))
+			return false
+		}
+		failed := r.Advance(true)
+		rh.log.Info("song unplayable", "videoId", failed.Song.VideoID, "errorCode", p.ErrorCode)
+		if failed.AddedBy != nil {
+			msg := errorMsg(CodeSongUnplayable, fmt.Sprintf("%q can't be played here (the owner blocks embedding), so it was skipped", failed.Song.Title), "")
+			for cl := range rh.clients {
+				if cl.guestID == failed.AddedBy.GuestID {
+					rh.sendTo(cl, msg)
+				}
+			}
+		}
+		queueChanged, nowChanged = true, true
+
+	case TypeHostRemoveSong:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.RemoveItem(p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeHostPause, TypeHostResume:
+		paused := env.Type == TypeHostPause
+		if r.Paused == paused {
+			return false
+		}
+		r.Paused = paused
+		nowChanged = true
+
+	case TypeHostBanGuest:
+		var p BanPayload
+		if !decode(&p) {
+			return false
+		}
+		if p.PublicID == "" || p.PublicID == c.publicID {
+			fail(CodeInvalidMessage, "invalid guest to ban")
+			return false
+		}
+		r.Ban(p.PublicID)
+		for cl := range rh.clients {
+			if cl.publicID == p.PublicID && !cl.isHost {
+				rh.dropClient(cl, errorMsg(CodeBanned, "you were removed from this room by the host", ""), CloseBanned, CodeBanned)
+			}
+		}
+		rh.log.Info("guest banned", "publicId", p.PublicID)
+		queueChanged = true
+
+	case TypeHostLockQueue:
+		var p LockPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.Locked == p.Locked {
+			return false
+		}
+		r.Locked = p.Locked
+		queueChanged = true
+
+	case TypeHostCloseRoom:
+		rh.log.Info("room closed by host")
+		rh.closeRoom(ReasonClosedByHost)
+		return true
+
+	default:
+		fail(CodeInvalidMessage, "unknown message type "+env.Type)
+		return false
+	}
+
+	if queueChanged || nowChanged {
+		r.Touch(now, opts.RoomTTL)
+		rh.persistNow()
+	}
+	if queueChanged {
+		rh.broadcastQueue()
+	}
+	if nowChanged {
+		rh.broadcastNowPlaying()
+	}
+	return false
+}
+
+func (rh *RoomHub) isCurrent(itemID string) bool {
+	if rh.room.NowPlaying == nil {
+		return itemID == ""
+	}
+	return rh.room.NowPlaying.ID == itemID
+}
+
+// maybeRefill starts an autoplay radio fetch when the queue is empty and nothing is in flight.
+func (rh *RoomHub) maybeRefill() {
+	r := rh.room
+	if rh.h.radio == nil || rh.refilling || len(r.Queue) > 0 {
+		return
+	}
+	seed := r.RadioSeed()
+	if seed == "" || rh.h.opts.Now().Before(rh.refillRetryAt) {
+		return
+	}
+	rh.refilling = true
+	radio, limit, ctx := rh.h.radio, rh.h.opts.AutoplayBatch*2, rh.ctx
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		songs, err := radio.Radio(ctx, seed, limit)
+		rh.post(cmdRadio{songs: songs, err: err})
+	}()
+}
+
+func (rh *RoomHub) handleRadio(res cmdRadio) {
+	rh.refilling = false
+	opts := rh.h.opts
+	now := opts.Now()
+	if res.err != nil {
+		rh.log.Warn("autoplay radio failed", "err", res.err)
+		rh.refillRetryAt = now.Add(opts.RefillBackoff)
+		return
+	}
+	added := rh.room.AddAutoplay(res.songs, now, opts.NewID, opts.AutoplayBatch)
+	if added == 0 {
+		rh.refillRetryAt = now.Add(opts.RefillBackoff)
+		return
+	}
+	rh.log.Info("autoplay refilled", "added", added)
+	nowChanged := false
+	if rh.room.NowPlaying == nil {
+		rh.room.Advance(false) // nothing was playing: start the first autoplay song
+		nowChanged = true
+	}
+	rh.persistNow()
+	rh.broadcastQueue()
+	if nowChanged {
+		rh.broadcastNowPlaying()
+	}
+}
+
+// --- broadcasting ---
+
+func (rh *RoomHub) queueMsg(viewer *Client) []byte {
+	q := make([]QueueItemDTO, len(rh.room.Queue))
+	for i := range rh.room.Queue {
+		q[i] = toDTO(rh.code, &rh.room.Queue[i], viewer.guestID)
+	}
+	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked})
+}
+
+func (rh *RoomHub) nowPlayingMsg(viewer *Client) []byte {
+	p := NowPlayingPayload{Paused: rh.room.Paused}
+	if np := rh.room.NowPlaying; np != nil {
+		d := toDTO(rh.code, np, viewer.guestID)
+		p.Item = &d
+	}
+	return encode(TypeNowPlaying, p)
+}
+
+// broadcastQueue sends each client its own view (votedByMe/addedByMe differ per viewer).
+func (rh *RoomHub) broadcastQueue() {
+	for c := range rh.clients {
+		rh.sendTo(c, rh.queueMsg(c))
+	}
+}
+
+func (rh *RoomHub) broadcastNowPlaying() {
+	for c := range rh.clients {
+		rh.sendTo(c, rh.nowPlayingMsg(c))
+	}
+}
+
+func (rh *RoomHub) broadcast(msg []byte) {
+	for c := range rh.clients {
+		rh.sendTo(c, msg)
+	}
+}
+
+// sendTo queues a message; a client whose buffer is full is too slow and gets disconnected
+// (close 1013 "try again later": the client should reconnect and receive a fresh snapshot).
+func (rh *RoomHub) sendTo(c *Client, msg []byte) {
+	if _, ok := rh.clients[c]; !ok {
+		return
+	}
+	if !c.trySend(msg) {
+		rh.log.Warn("dropping slow client", "publicId", c.publicID)
+		rh.dropClient(c, nil, websocket.CloseTryAgainLater, "too slow")
+	}
+}
+
+// dropClient unregisters c and closes its connection, optionally sending a final message first.
+func (rh *RoomHub) dropClient(c *Client, finalMsg []byte, closeCode int, closeText string) {
+	if _, ok := rh.clients[c]; !ok {
+		return
+	}
+	delete(rh.clients, c)
+	if finalMsg != nil {
+		c.trySend(finalMsg)
+	}
+	c.shutdown(closeCode, closeText)
+	if c == rh.host {
+		rh.host = nil
+		rh.startGrace()
+	}
+	if len(rh.clients) == 0 {
+		rh.startIdle()
+	}
+}
+
+// --- lifecycle ---
+
+func (rh *RoomHub) startGrace() {
+	rh.stopGrace()
+	rh.graceTimer = time.NewTimer(rh.h.opts.HostGrace)
+	rh.graceC = rh.graceTimer.C
+}
+
+func (rh *RoomHub) stopGrace() {
+	if rh.graceTimer != nil {
+		rh.graceTimer.Stop()
+	}
+	rh.graceTimer, rh.graceC = nil, nil
+}
+
+func (rh *RoomHub) startIdle() {
+	rh.stopIdle()
+	rh.idleTimer = time.NewTimer(rh.h.opts.IdleUnload)
+	rh.idleC = rh.idleTimer.C
+}
+
+func (rh *RoomHub) stopIdle() {
+	if rh.idleTimer != nil {
+		rh.idleTimer.Stop()
+	}
+	rh.idleTimer, rh.idleC = nil, nil
+}
+
+func (rh *RoomHub) persistNow() { rh.persist.submit(rh.room.Clone()) }
+
+// stop disconnects all clients with closeCode (0: none connected), flushes state, and unloads.
+func (rh *RoomHub) stop(closeCode int, closeText string) {
+	for c := range rh.clients {
+		delete(rh.clients, c)
+		c.shutdown(closeCode, closeText)
+	}
+	rh.host = nil
+	rh.persist.close()
+	rh.finish()
+}
+
+// closeRoom ends the party: notify everyone, delete the room, unload.
+func (rh *RoomHub) closeRoom(reason string) {
+	msg := encode(TypeRoomClosed, RoomClosedPayload{Reason: reason})
+	for c := range rh.clients {
+		delete(rh.clients, c)
+		c.trySend(msg)
+		c.shutdown(CloseRoomClosed, reason)
+	}
+	rh.host = nil
+	rh.persist.close() // flush first so a late save can't race the delete
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := rh.h.store.Delete(ctx, rh.code); err != nil {
+		rh.log.Error("delete room failed", "err", err)
+	}
+	rh.finish()
+}
+
+func (rh *RoomHub) finish() {
+	rh.stopGrace()
+	rh.stopIdle()
+	rh.cancel()
+	rh.h.removeRoom(rh)
+	close(rh.done)
+}
+
+// persister saves the latest room snapshot in the background (write-behind), so Mongo latency
+// never delays broadcasts. Only the newest snapshot matters, so pending ones are replaced.
+type persister struct {
+	store    Store
+	log      *slog.Logger
+	ch       chan *room.Room
+	gone     chan struct{} // closed when the document no longer exists (TTL-deleted)
+	goneOnce sync.Once
+	finished chan struct{}
+}
+
+func newPersister(store Store, log *slog.Logger) *persister {
+	return &persister{store: store, log: log, ch: make(chan *room.Room, 1), gone: make(chan struct{}), finished: make(chan struct{})}
+}
+
+func (p *persister) run() {
+	defer close(p.finished)
+	for snap := range p.ch {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := p.store.Save(ctx, snap)
+		cancel()
+		switch {
+		case errors.Is(err, room.ErrNotFound):
+			p.goneOnce.Do(func() { close(p.gone) })
+		case err != nil:
+			p.log.Error("persist room failed", "err", err)
+		}
+	}
+}
+
+// submit replaces any pending snapshot. Called only from the actor goroutine (single producer).
+func (p *persister) submit(snap *room.Room) {
+	select {
+	case p.ch <- snap:
+	default:
+		select {
+		case <-p.ch:
+		default:
+		}
+		p.ch <- snap
+	}
+}
+
+// close flushes the pending snapshot and waits for the persister to exit.
+func (p *persister) close() {
+	close(p.ch)
+	<-p.finished
+}

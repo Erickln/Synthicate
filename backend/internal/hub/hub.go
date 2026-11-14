@@ -1,0 +1,258 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+)
+
+// Store persists rooms (implemented by room.Repository).
+type Store interface {
+	GetByCode(ctx context.Context, code string) (*room.Room, error)
+	Save(ctx context.Context, rm *room.Room) error
+	Delete(ctx context.Context, code string) error
+}
+
+// Radio fetches related tracks for autoplay (implemented by search.Client).
+type Radio interface {
+	Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error)
+}
+
+type Options struct {
+	RoomTTL        time.Duration // activity extends expiry by this much
+	HostGrace      time.Duration // wait before announcing host disconnect
+	IdleUnload     time.Duration // unload a room from memory after this long with no clients
+	ExpiryCheck    time.Duration // how often a loaded room checks its own expiry
+	RefillBackoff  time.Duration // wait after a failed/empty radio refill before retrying
+	MaxClients     int
+	AutoplayBatch  int
+	AllowedOrigins []string // empty: Origin host must equal the request Host
+	Logger         *slog.Logger
+	Now            func() time.Time
+	NewID          func() string
+}
+
+func (o *Options) defaults() {
+	if o.RoomTTL <= 0 {
+		o.RoomTTL = 12 * time.Hour
+	}
+	if o.HostGrace <= 0 {
+		o.HostGrace = 3 * time.Second
+	}
+	if o.IdleUnload <= 0 {
+		o.IdleUnload = 2 * time.Minute
+	}
+	if o.ExpiryCheck <= 0 {
+		o.ExpiryCheck = time.Minute
+	}
+	if o.RefillBackoff <= 0 {
+		o.RefillBackoff = 30 * time.Second
+	}
+	if o.MaxClients <= 0 {
+		o.MaxClients = 100
+	}
+	if o.AutoplayBatch <= 0 {
+		o.AutoplayBatch = 5
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	if o.Now == nil {
+		o.Now = func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+	}
+	if o.NewID == nil {
+		o.NewID = func() string { return uuid.NewString() }
+	}
+}
+
+var (
+	ErrRoomNotFound = errors.New("room not found")
+	ErrShuttingDown = errors.New("server shutting down")
+)
+
+// Hub is the registry of active rooms. Single backend instance: all state is in memory,
+// with Mongo as the durable copy.
+type Hub struct {
+	store    Store
+	radio    Radio
+	opts     Options
+	log      *slog.Logger
+	upgrader websocket.Upgrader
+
+	mu     sync.Mutex
+	rooms  map[string]*RoomHub
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func New(store Store, radio Radio, opts Options) *Hub {
+	opts.defaults()
+	h := &Hub{store: store, radio: radio, opts: opts, log: opts.Logger, rooms: map[string]*RoomHub{}}
+	h.upgrader = websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 4096,
+		CheckOrigin:     h.checkOrigin,
+	}
+	return h
+}
+
+// getOrLoad returns the room's actor, loading it from the store if needed. Loading happens under
+// the hub lock; at this scale (a handful of rooms) the brief serialization is fine.
+func (h *Hub) getOrLoad(ctx context.Context, code string) (*RoomHub, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, ErrShuttingDown
+	}
+	if rh, ok := h.rooms[code]; ok {
+		return rh, nil
+	}
+	rm, err := h.store.GetByCode(ctx, code)
+	if errors.Is(err, room.ErrNotFound) {
+		return nil, ErrRoomNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !h.opts.Now().Before(rm.ExpiresAt) {
+		return nil, ErrRoomNotFound
+	}
+	normalize(rm)
+	rh := newRoomHub(h, rm)
+	h.rooms[code] = rh
+	h.wg.Add(1)
+	go rh.run()
+	h.log.Info("room loaded", "code", code)
+	return rh, nil
+}
+
+// normalize fills nil collections in rooms written by older versions.
+func normalize(rm *room.Room) {
+	if rm.Queue == nil {
+		rm.Queue = []room.QueueItem{}
+	}
+	for i := range rm.Queue {
+		if rm.Queue[i].Voters == nil {
+			rm.Queue[i].Voters = []string{}
+		}
+	}
+	if rm.RecentlyPlayed == nil {
+		rm.RecentlyPlayed = []string{}
+	}
+	if rm.PlayedCounts == nil {
+		rm.PlayedCounts = map[string]int{}
+	}
+	if rm.BannedGuests == nil {
+		rm.BannedGuests = []string{}
+	}
+	rm.SortQueue()
+}
+
+type joinError struct {
+	code      string
+	message   string
+	closeCode int
+}
+
+// join registers c with the room's actor, retrying if the actor is unloading concurrently.
+func (h *Hub) join(ctx context.Context, code string, c *Client, hostToken, reqID string) (*RoomHub, *joinError) {
+	for attempt := 0; attempt < 5; attempt++ {
+		rh, err := h.getOrLoad(ctx, code)
+		switch {
+		case errors.Is(err, ErrRoomNotFound):
+			return nil, &joinError{CodeRoomNotFound, "room not found or expired", CloseRoomNotFound}
+		case errors.Is(err, ErrShuttingDown):
+			return nil, &joinError{CodeInternal, "server is restarting, try again", websocket.CloseServiceRestart}
+		case err != nil:
+			h.log.Error("load room failed", "code", code, "err", err)
+			return nil, &joinError{CodeInternal, "could not load room", websocket.CloseTryAgainLater}
+		}
+		reply := make(chan *joinError, 1)
+		select {
+		case rh.cmds <- cmdJoin{c: c, hostToken: hostToken, reqID: reqID, reply: reply}:
+			select {
+			case je := <-reply:
+				if je != nil {
+					return nil, je
+				}
+				return rh, nil
+			case <-rh.done:
+				// The actor replies synchronously before it can stop, so check the reply first.
+				select {
+				case je := <-reply:
+					if je != nil {
+						return nil, je
+					}
+					return rh, nil
+				default:
+				}
+			}
+		case <-rh.done:
+		}
+		// The room unloaded under us; its state is flushed, so reloading is safe.
+	}
+	return nil, &joinError{CodeInternal, "could not join room, try again", websocket.CloseTryAgainLater}
+}
+
+func (h *Hub) removeRoom(rh *RoomHub) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.rooms[rh.code] == rh {
+		delete(h.rooms, rh.code)
+	}
+}
+
+// ActiveRooms reports how many rooms are loaded (for tests and diagnostics).
+func (h *Hub) ActiveRooms() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.rooms)
+}
+
+// Shutdown disconnects everyone (close 1001: clients should reconnect after the restart)
+// and flushes every room to the store.
+func (h *Hub) Shutdown(ctx context.Context) error {
+	h.mu.Lock()
+	h.closed = true
+	rooms := make([]*RoomHub, 0, len(h.rooms))
+	for _, rh := range h.rooms {
+		rooms = append(rooms, rh)
+	}
+	h.mu.Unlock()
+	for _, rh := range rooms {
+		rh.post(cmdStop{})
+	}
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *Hub) checkOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // non-browser client (CLI, tests); browsers always send Origin
+	}
+	if len(h.opts.AllowedOrigins) > 0 {
+		for _, o := range h.opts.AllowedOrigins {
+			if strings.EqualFold(strings.TrimRight(o, "/"), origin) {
+				return true
+			}
+		}
+		return false
+	}
+	return sameHost(origin, r.Host)
+}

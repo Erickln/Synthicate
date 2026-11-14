@@ -21,6 +21,13 @@ type Config struct {
 	SearchCacheMax   int
 	RoomTTL          time.Duration
 	LogLevel         slog.Level
+
+	// WebSocket hub
+	AllowedOrigins    []string
+	HostGrace         time.Duration
+	RoomIdleUnload    time.Duration
+	MaxClientsPerRoom int
+	AutoplayBatch     int
 }
 
 // Load reads configuration from the environment. MONGO_URI is required.
@@ -35,6 +42,12 @@ func Load() (Config, error) {
 		SearchCacheTTL:   dur("SEARCH_CACHE_TTL", 2*time.Minute, &errs),
 		SearchCacheMax:   integer("SEARCH_CACHE_MAX", 500, &errs),
 		RoomTTL:          dur("ROOM_TTL", 12*time.Hour, &errs),
+
+		AllowedOrigins:    list("ALLOWED_ORIGINS"),
+		HostGrace:         dur("HOST_GRACE", 3*time.Second, &errs),
+		RoomIdleUnload:    dur("ROOM_IDLE_UNLOAD", 2*time.Minute, &errs),
+		MaxClientsPerRoom: integer("MAX_CLIENTS_PER_ROOM", 100, &errs),
+		AutoplayBatch:     integer("AUTOPLAY_BATCH", 5, &errs),
 	}
 	if c.MongoURI == "" {
 		errs = append(errs, errors.New("MONGO_URI is required"))
@@ -44,6 +57,9 @@ func Load() (Config, error) {
 	}
 	if c.RoomTTL <= 0 {
 		errs = append(errs, errors.New("ROOM_TTL must be positive"))
+	}
+	if c.MaxClientsPerRoom < 1 || c.AutoplayBatch < 1 {
+		errs = append(errs, errors.New("MAX_CLIENTS_PER_ROOM and AUTOPLAY_BATCH must be >= 1"))
 	}
 	if c.SearchCacheMax < 0 {
 		errs = append(errs, errors.New("SEARCH_CACHE_MAX must be >= 0"))
@@ -56,6 +72,17 @@ func str(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// list parses a comma-separated variable, dropping blanks and trailing slashes.
+func list(key string) []string {
+	var out []string
+	for _, p := range strings.Split(os.Getenv(key), ",") {
+		if p = strings.TrimRight(strings.TrimSpace(p), "/"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func dur(key string, def time.Duration, errs *[]error) time.Duration {

@@ -1,0 +1,200 @@
+// Package hub implements the real-time room protocol over WebSockets.
+//
+// Each active room is owned by one actor goroutine (RoomHub) that applies every message
+// serially, broadcasts the result, and persists snapshots in the background.
+package hub
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
+)
+
+// Client -> server message types.
+const (
+	TypeJoinRoom       = "join_room"
+	TypeAddSong        = "add_song"
+	TypeToggleVote     = "toggle_vote"
+	TypeSongError      = "song_error"
+	TypeHostPopNext    = "host_pop_next"
+	TypeHostSkip       = "host_skip"
+	TypeHostRemoveSong = "host_remove_song"
+	TypeHostPause      = "host_pause"
+	TypeHostResume     = "host_resume"
+	TypeHostBanGuest   = "host_ban_guest"
+	TypeHostLockQueue  = "host_lock_queue"
+	TypeHostCloseRoom  = "host_close_room"
+)
+
+// Server -> client message types.
+const (
+	TypeJoined       = "joined"
+	TypeQueueUpdated = "queue_updated"
+	TypeNowPlaying   = "now_playing"
+	TypeHostStatus   = "host_status"
+	TypeRoomClosed   = "room_closed"
+	TypeError        = "error"
+)
+
+// Error codes (in addition to the room.Code* rule codes).
+const (
+	CodeInvalidMessage   = "invalid_message"
+	CodeNotJoined        = "not_joined"
+	CodeAlreadyJoined    = "already_joined"
+	CodeInvalidHostToken = "invalid_host_token"
+	CodeHostReplaced     = "host_replaced"
+	CodeBanned           = "banned"
+	CodeRoomFull         = "room_full"
+	CodeRoomNotFound     = "room_not_found"
+	CodeNotHost          = "not_host"
+	CodeSongUnplayable   = "song_unplayable"
+	CodeRateLimited      = "rate_limited"
+	CodeInternal         = "internal_error"
+)
+
+// WebSocket close codes. 4xxx codes are terminal: clients must NOT auto-reconnect.
+// 1001 (going away) means the server is restarting: clients should reconnect.
+const (
+	CloseBanned           = 4001
+	CloseHostReplaced     = 4002
+	CloseInvalidHostToken = 4003
+	CloseRoomClosed       = 4004
+	CloseRoomFull         = 4005
+	CloseRoomNotFound     = 4006
+	CloseProtocolError    = 4007
+)
+
+// Room close reasons (room_closed payload).
+const (
+	ReasonClosedByHost = "closed_by_host"
+	ReasonExpired      = "expired"
+)
+
+// Envelope is the wire format of every message in both directions.
+type Envelope struct {
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	RequestID string          `json:"requestId,omitempty"`
+}
+
+type outEnvelope struct {
+	Type    string `json:"type"`
+	Payload any    `json:"payload"`
+}
+
+// --- Client -> server payloads ---
+
+type JoinPayload struct {
+	GuestID   string `json:"guestId"`
+	Nickname  string `json:"nickname,omitempty"`
+	HostToken string `json:"hostToken,omitempty"`
+}
+
+type AddSongPayload struct {
+	Song room.Song `json:"song"`
+}
+
+type ItemPayload struct {
+	ItemID string `json:"itemId"`
+}
+
+type SongErrorPayload struct {
+	ItemID    string `json:"itemId"`
+	ErrorCode int    `json:"errorCode"`
+}
+
+type CurrentItemPayload struct {
+	CurrentItemID string `json:"currentItemId"`
+}
+
+type BanPayload struct {
+	PublicID string `json:"publicId"`
+}
+
+type LockPayload struct {
+	Locked bool `json:"locked"`
+}
+
+// --- Server -> client payloads ---
+
+type JoinedPayload struct {
+	Role     string `json:"role"` // "host" | "guest"
+	PublicID string `json:"publicId"`
+	Code     string `json:"code"`
+}
+
+type GuestDTO struct {
+	PublicID string `json:"publicId"`
+	Nickname string `json:"nickname,omitempty"`
+}
+
+type QueueItemDTO struct {
+	ID         string    `json:"id"`
+	Song       room.Song `json:"song"`
+	AddedBy    *GuestDTO `json:"addedBy"`
+	Votes      int       `json:"votes"`
+	VotedByMe  bool      `json:"votedByMe"`
+	AddedByMe  bool      `json:"addedByMe"`
+	IsAutoplay bool      `json:"isAutoplay"`
+	AddedAt    time.Time `json:"addedAt"`
+}
+
+type QueueUpdatedPayload struct {
+	Queue  []QueueItemDTO `json:"queue"`
+	Locked bool           `json:"locked"`
+}
+
+type NowPlayingPayload struct {
+	Item   *QueueItemDTO `json:"item"`
+	Paused bool          `json:"paused"`
+}
+
+type HostStatusPayload struct {
+	Connected bool `json:"connected"`
+}
+
+type RoomClosedPayload struct {
+	Reason string `json:"reason"`
+}
+
+type ErrorPayload struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"requestId,omitempty"`
+}
+
+// toDTO renders a queue item for one viewer. Raw guest IDs and voter lists never leave the server.
+func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
+	d := QueueItemDTO{
+		ID:         it.ID,
+		Song:       it.Song,
+		Votes:      len(it.Voters),
+		IsAutoplay: it.IsAutoplay,
+		AddedAt:    it.AddedAt,
+	}
+	for _, v := range it.Voters {
+		if v == viewerGuestID {
+			d.VotedByMe = true
+			break
+		}
+	}
+	if it.AddedBy != nil {
+		d.AddedBy = &GuestDTO{PublicID: room.PublicID(code, it.AddedBy.GuestID), Nickname: it.AddedBy.Nickname}
+		d.AddedByMe = it.AddedBy.GuestID == viewerGuestID
+	}
+	return d
+}
+
+func encode(msgType string, payload any) []byte {
+	b, err := json.Marshal(outEnvelope{Type: msgType, Payload: payload})
+	if err != nil {
+		// All payloads are plain structs; this cannot happen in practice.
+		panic("hub: marshal " + msgType + ": " + err.Error())
+	}
+	return b
+}
+
+func errorMsg(code, message, requestID string) []byte {
+	return encode(TypeError, ErrorPayload{Code: code, Message: message, RequestID: requestID})
+}
