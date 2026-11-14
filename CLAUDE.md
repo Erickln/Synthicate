@@ -141,11 +141,17 @@ Each service's commands are filled in as that phase lands.
 
 **Status:** Phases 0–2 done. Phase 3 is next.
 
-## Phase 0 findings (user-confirmed 2026-11-13; detailed logs not captured)
+## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
-- Click unlock, background advance, and `onError` all behaved as expected.
-- Resulting design rules for the Host view:
-  - Always require a **Start party** click before the first `playVideo()`. Never rely on autoplay.
-  - Treat **any** `onError` code (2/5/100/101/150/153) as unplayable: send `song_error`, then advance.
-  - Advance on `ENDED` from the player event, not from timers (timers are throttled in background tabs).
-  - Use `host: https://www.youtube.com` (not `youtube-nocookie`) so the Premium session applies, and serve over http(s), never `file://`.
+- A **Start party** click (`playVideo()` inside the click handler) starts playback with sound.
+- **Muted** autoplay without a gesture reached PLAYING. It then paused, most likely from a click inside the iframe.
+- In a **hidden tab**, ENDED → `loadVideoById` → PLAYING worked within 0.55 s. JS timers weren't throttled in about 15 s hidden; Chrome throttles timers to roughly once a minute after 5+ min hidden.
+- Not captured: unmuted no-gesture autoplay, exact `onError` codes, and TV browsers. None of these block the design.
+
+Resulting design rules for the Host view:
+- Require a **Start party** click before the first unmuted `playVideo()`.
+- **After a Host refresh or reconnect mid-party**, try to resume. If the player doesn't reach PLAYING within about 3 s (or `onAutoplayBlocked` fires), show a full-screen "Tap to resume" overlay. Don't fall back to muted autoplay silently: a muted party is worse than an obvious prompt.
+- Treat **any** `onError` code (2/5/100/101/150/153) as unplayable: send `song_error`, then advance.
+- Drive playback from player events (`ENDED`, `onError`), never from JS timers, which are throttled in background tabs. On the WebSocket side, keep-alive uses server-sent ping frames (gorilla), which the browser answers at the protocol level with no JS timer. The Host client must also send `host_pop_next` from the `ENDED` handler, not from a timer.
+- A PAUSED state the app didn't request means the Host clicked inside the video. Report it to the backend as `host_pause`, so guests see the real state.
+- Use `host: https://www.youtube.com` (not `youtube-nocookie`) so the Premium session applies, and serve over http(s), never `file://`.

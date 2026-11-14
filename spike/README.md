@@ -42,15 +42,19 @@ The log panel prefixes every line with the time and `visible`/`hidden`. Use **Co
 2. Paste a known non-embeddable ID into **Load single ID**. Some official label or VEVO music videos block embedding; on youtube.com the "Share → Embed" option is missing or shows "Video unavailable" when embedded. Expect 101 or 150.
 3. Also put a non-embeddable ID *in the playlist* to confirm the auto-skip moves on to the next track.
 
-## Results
-User confirmed on 2026-11-13 that all checks behaved as expected (ad-free with Premium). Detailed per-row results were not captured; see "Phase 0 findings" in `CLAUDE.md`.
+## Results (run of 2026-11-13, desktop Chromium on Windows, signed in to Premium)
+| # | Question | Result | Evidence / notes |
+|---|---|---|---|
+| 1 | Ad-free with Premium? | ✅ Yes (user-confirmed) | No pre-roll states or title changes before tracks |
+| 2a | Unmuted autoplay without click? | Not captured | Expect blocked on a fresh profile |
+| 2b | Muted autoplay without click? | ⚠️ **Started** (PLAYING reached), then paused at t=2.6 s | The old verdict said "BLOCKED" because it only checked the state at 5 s. The pause was most likely a click inside the iframe, which the old version couldn't detect. Re-run with the fixed page to confirm. |
+| 2c | Start party click starts playback with sound? | ✅ Yes | `playVideo()` inside the click → PLAYING |
+| 3a | Advances in background tab? | ✅ Yes | ENDED → `loadVideoById` → PLAYING, all `[hidden]`, within 0.55 s |
+| 3b | Timers throttled while hidden? | Not within ~15 s | Heartbeat gaps stayed 5.0 s. Chrome's intensive throttling starts after **5+ min** hidden (not tested) |
+| 3c | Advances on TV browser? | Not tested | |
+| 4 | `onError` code for non-embeddable | Not captured | The app treats every code as "skip", so this doesn't block anything |
 
-### Template (for future re-runs)
-| # | Question | Browser / device | Result | Notes |
-|---|---|---|---|---|
-| 1 | Ad-free with Premium? | | | |
-| 2a | Unmuted autoplay without click? | | | |
-| 2b | Muted autoplay without click? | | | |
-| 3a | Advances in background tab? | | | |
-| 3b | Advances on TV browser? | | | |
-| 4 | `onError` code for non-embeddable | | | |
+### Optional re-run checklist
+- `?auto=muted` **without touching the video**: the new verdict line says WORKED, STARTED-then-PAUSED, or BLOCKED, and whether you interacted with the iframe.
+- Hide the tab for **6+ minutes** across a track end: it should still log ENDED → `loadVideoById` → PLAYING while `[hidden]`.
+- **Load invalid ID** and a known non-embeddable ID: note the `onError data=` codes.

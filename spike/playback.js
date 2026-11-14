@@ -30,7 +30,10 @@ const playlistEl = $('playlist');
 
 let player = null;
 let cursor = 0;
-let gestureSeen = false;
+let gestureSeen = false; // clicks/keys on THIS page (clicks inside the cross-origin iframe are invisible)
+let iframeInteraction = false; // focus moved into the player iframe (user clicked the video)
+let appPauseRequested = false; // set when our own controls call pauseVideo()
+const autoplayTrack = { firstPlayingAt: null, pausedAt: null };
 const autoMode = new URLSearchParams(location.search).get('auto'); // null | '1' | 'muted'
 
 function ts() {
@@ -113,20 +116,46 @@ function onReady() {
     else player.unMute();
     log(`AUTOPLAY TEST: calling playVideo() with no user gesture (muted=${autoMode === 'muted'})`);
     player.playVideo();
-    setTimeout(() => {
-      const st = player.getPlayerState();
-      const ok = st === 1 || st === 3;
-      log(
-        `AUTOPLAY RESULT after 5 s: state=${STATE_NAMES[st]} gestureSeen=${gestureSeen} -> ` +
-          (ok && !gestureSeen ? 'autoplay WORKED without click' : ok ? 'playing (but a click happened)' : 'autoplay BLOCKED / not started'),
-      );
-    }, 5000);
+    setTimeout(reportAutoplay, 5000);
   }
+}
+
+// Verdict is based on whether PLAYING was ever reached, not on the state at the 5 s mark.
+function reportAutoplay() {
+  const st = STATE_NAMES[player.getPlayerState()];
+  const { firstPlayingAt, pausedAt } = autoplayTrack;
+  let verdict;
+  if (firstPlayingAt === null) {
+    verdict = 'BLOCKED: never reached PLAYING';
+  } else if (pausedAt === null) {
+    verdict = 'WORKED: started without a gesture and is still playing';
+  } else {
+    verdict =
+      `STARTED without a gesture, then PAUSED at t=${pausedAt}s ` +
+      (iframeInteraction ? '(you interacted with the player iframe: user pause, not a block)' : '(no interaction detected: likely browser/player policy)');
+  }
+  log(`AUTOPLAY RESULT after 5 s: ${verdict} | now=${st} pageGesture=${gestureSeen} iframeInteraction=${iframeInteraction}`);
 }
 
 function onStateChange(e) {
   log(`state=${STATE_NAMES[e.data] ?? e.data} t=${safeTime()} ${currentTitle()}`);
   updateStatus(STATE_NAMES[e.data]);
+  if (e.data === YT.PlayerState.PLAYING && autoplayTrack.firstPlayingAt === null && !gestureSeen) {
+    autoplayTrack.firstPlayingAt = safeTime();
+  }
+  if (e.data === YT.PlayerState.PAUSED) {
+    if (autoplayTrack.firstPlayingAt !== null && autoplayTrack.pausedAt === null && !gestureSeen) {
+      autoplayTrack.pausedAt = player.getCurrentTime().toFixed(1);
+    }
+    if (appPauseRequested) {
+      appPauseRequested = false;
+    } else {
+      log(
+        'PAUSED was NOT requested by page controls -> ' +
+          (iframeInteraction ? 'most likely a click/key inside the player iframe' : 'player/browser initiated (or a media key)'),
+      );
+    }
+  }
   if (e.data === YT.PlayerState.ENDED) {
     log('ENDED -> advancing (simulates host_pop_next)');
     next('ended');
@@ -158,6 +187,16 @@ setInterval(() => {
 }, 5000);
 
 document.addEventListener('visibilitychange', () => log(`visibilitychange -> ${document.visibilityState}`));
+// Clicking the video moves focus into the iframe: the parent window blurs with the iframe as activeElement.
+window.addEventListener('blur', () => {
+  setTimeout(() => {
+    if (document.activeElement && document.activeElement.tagName === 'IFRAME') {
+      iframeInteraction = true;
+      log('focus moved INTO the player iframe (you clicked/tapped the video)');
+    }
+  }, 0);
+});
+window.addEventListener('focus', () => log('page focus returned'));
 document.addEventListener('pointerdown', () => { gestureSeen = true; }, { capture: true, once: true });
 document.addEventListener('keydown', () => { gestureSeen = true; }, { capture: true, once: true });
 
@@ -169,10 +208,18 @@ $('start').addEventListener('click', () => {
   player.unMute();
   player.playVideo();
 });
-$('pause').addEventListener('click', () => player.pauseVideo());
-$('resume').addEventListener('click', () => player.playVideo());
+$('pause').addEventListener('click', () => {
+  log('Pause clicked');
+  appPauseRequested = true;
+  player.pauseVideo();
+});
+$('resume').addEventListener('click', () => {
+  log('Resume clicked');
+  player.playVideo();
+});
 $('next').addEventListener('click', () => next('manual next'));
 $('jump').addEventListener('click', () => {
+  log('Jump to end clicked');
   const d = player.getDuration();
   if (d > 12) {
     log(`seekTo(${(d - 10).toFixed(0)})`);
@@ -180,6 +227,7 @@ $('jump').addEventListener('click', () => {
   }
 });
 $('mute').addEventListener('click', () => {
+  log(`Toggle mute clicked (was muted=${player.isMuted()})`);
   if (player.isMuted()) player.unMute();
   else player.mute();
   setTimeout(updateStatus, 100);
