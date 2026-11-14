@@ -3,15 +3,19 @@
 #
 #   ./scripts/dev.sh                  # backend uses backend/.env (your Atlas MONGO_URI)
 #   DJ_LOCAL_MONGO=1 ./scripts/dev.sh # throwaway local MongoDB container instead of Atlas
+#   Ports: SEARCH_PORT (8001) BACKEND_PORT (8080) FRONTEND_PORT (5173) MONGO_PORT (27019)
 #
 # Then open http://localhost:5173 (phones on your LAN: http://<this-pc-ip>:5173).
+# Port 8080 busy with another app? Run e.g. BACKEND_PORT=8090 ./scripts/dev.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SEARCH_PORT="${SEARCH_PORT:-8001}"
 BACKEND_PORT="${BACKEND_PORT:-8080}"
-SEARCH_CTR=dj-search-dev
-MONGO_CTR=dj-mongo-dev
+FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+MONGO_PORT="${MONGO_PORT:-27019}"
+SEARCH_CTR="${SEARCH_CTR:-dj-search-dev}"
+MONGO_CTR="${MONGO_CTR:-dj-mongo-dev}"
 PIDS=()
 
 log() { printf '\033[1;35m[dev]\033[0m %s\n' "$*"; }
@@ -44,9 +48,9 @@ log "search service on :$SEARCH_PORT"
 BACKEND_ENV=(SEARCH_SERVICE_URL="http://localhost:$SEARCH_PORT" PORT="$BACKEND_PORT")
 if [[ "${DJ_LOCAL_MONGO:-}" == 1 ]]; then
   docker rm -f "$MONGO_CTR" >/dev/null 2>&1 || true
-  docker run -d --rm --name "$MONGO_CTR" -p 27019:27017 mongo:8 >/dev/null
-  BACKEND_ENV+=(MONGO_URI="mongodb://localhost:27019" MONGO_DB=democrajam_dev)
-  log "local MongoDB on :27019 (data is thrown away)"
+  docker run -d --rm --name "$MONGO_CTR" -p "$MONGO_PORT:27017" mongo:8 >/dev/null
+  BACKEND_ENV+=(MONGO_URI="mongodb://localhost:$MONGO_PORT" MONGO_DB=democrajam_dev)
+  log "local MongoDB on :$MONGO_PORT (data is thrown away)"
 elif [[ ! -f "$ROOT/backend/.env" && -z "${MONGO_URI:-}" ]]; then
   log "no backend/.env and no MONGO_URI: create backend/.env (see backend/.env.example) or use DJ_LOCAL_MONGO=1"
   exit 1
@@ -63,8 +67,8 @@ log "backend on :$BACKEND_PORT"
 # 4. Frontend
 [[ -d "$ROOT/frontend/node_modules" ]] || (cd "$ROOT/frontend" && npm install --no-fund --no-audit)
 # exec the vite binary directly (not `npm run`), so the PID we kill is vite itself.
-(cd "$ROOT/frontend" && VITE_BACKEND_URL="http://localhost:$BACKEND_PORT" exec ./node_modules/.bin/vite --strictPort) &
+(cd "$ROOT/frontend" && VITE_BACKEND_URL="http://localhost:$BACKEND_PORT" exec ./node_modules/.bin/vite --port "$FRONTEND_PORT" --strictPort) &
 PIDS+=($!)
 
-log "ready → http://localhost:5173   (Ctrl-C to stop)"
+log "ready → http://localhost:$FRONTEND_PORT   (Ctrl-C to stop)"
 wait

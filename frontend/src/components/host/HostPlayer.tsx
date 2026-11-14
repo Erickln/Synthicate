@@ -24,6 +24,8 @@ interface RawPlayer {
   unMute(): void
   isMuted(): unknown
   getIframe?(): HTMLIFrameElement | null
+  getDuration?(): number
+  seekTo?(seconds: number, allowSeekAhead: boolean): void
 }
 
 /**
@@ -133,6 +135,24 @@ export function HostPlayer({ ref, send, nowPlaying, queue, serverPaused, snapsho
     },
     [],
   )
+
+  // Dev-only hook for the automated e2e test (scripts/e2e.sh): jump near the end of the current
+  // video to exercise the real ENDED -> host_pop_next path. Stripped from production builds.
+  useEffect(() => {
+    if (!import.meta.env.DEV || !player) return
+    const w = window as unknown as { __djHost?: unknown }
+    w.__djHost = {
+      seekNearEnd(secondsLeft = 3): number {
+        const duration = Number(player.raw.getDuration?.() ?? 0)
+        if (duration > secondsLeft) player.raw.seekTo?.(duration - secondsLeft, true)
+        return duration
+      },
+      lastState: () => lastStateRef.current,
+    }
+    return () => {
+      delete w.__djHost
+    }
+  }, [player])
 
   // 1. After a refresh mid-song: try to resume without a click; if it isn't really playing with
   //    sound within RESUME_CHECK_MS, keep the "Tap to resume" overlay (never continue muted).
