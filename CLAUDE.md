@@ -102,7 +102,13 @@ Each service's commands are filled in as that phase lands.
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phase 0 in progress: the spike is built (`spike/`), waiting on manual test results.
+**Status:** Phase 0 done. Phase 1 is next.
 
-## Phase 0 findings
-_Pending. Results from `spike/README.md` are recorded here once the user reports them._
+## Phase 0 findings (user-confirmed 2026-11-13; detailed logs not captured)
+- Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
+- Click unlock, background advance, and `onError` all behaved as expected.
+- Resulting design rules for the Host view:
+  - Always require a **Start party** click before the first `playVideo()`. Never rely on autoplay.
+  - Treat **any** `onError` code (2/5/100/101/150/153) as unplayable: send `song_error`, then advance.
+  - Advance on `ENDED` from the player event, not from timers (timers are throttled in background tabs).
+  - Use `host: https://www.youtube.com` (not `youtube-nocookie`) so the Premium session applies, and serve over http(s), never `file://`.

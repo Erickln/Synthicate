@@ -42,7 +42,10 @@ The log panel prefixes every line with the time and `visible`/`hidden`. Use **Co
 2. Paste a known non-embeddable ID into **Load single ID**. Some official label or VEVO music videos block embedding; on youtube.com the "Share → Embed" option is missing or shows "Video unavailable" when embedded. Expect 101 or 150.
 3. Also put a non-embeddable ID *in the playlist* to confirm the auto-skip moves on to the next track.
 
-## Results (fill in)
+## Results
+User confirmed on 2026-11-13 that all checks behaved as expected (ad-free with Premium). Detailed per-row results were not captured; see "Phase 0 findings" in `CLAUDE.md`.
+
+### Template (for future re-runs)
 | # | Question | Browser / device | Result | Notes |
 |---|---|---|---|---|
 | 1 | Ad-free with Premium? | | | |
