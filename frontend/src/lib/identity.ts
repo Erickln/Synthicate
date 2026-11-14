@@ -58,7 +58,9 @@ export function getGuestId(): string {
 }
 
 export const getNickname = (): string => read(NICK_KEY) ?? ''
-export const setNickname = (nick: string): void => write(NICK_KEY, nick.trim())
+/** True once the guest picked a nickname or explicitly skipped (stored as ''). */
+export const hasChosenNickname = (): boolean => read(NICK_KEY) !== null
+export const setNickname = (nick: string): void => write(NICK_KEY, nick.trim().slice(0, 24))
 
 export const getHostToken = (code: string): string | null => read(hostKey(code))
 

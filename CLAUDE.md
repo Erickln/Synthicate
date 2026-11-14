@@ -190,7 +190,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 
 ## Frontend (`frontend/`, Phase 4)
 - **Toolchain:** Vite 8 + React 19 + TypeScript 7 + Tailwind v4 (`@tailwindcss/vite`, theme tokens in `src/index.css`) + Zustand 5. The template's lint is **oxlint** (not ESLint); tests are **vitest** (`src/**/*.test.ts`, pure logic only).
-- **Routes:** `/` landing (create or join), `/host/:code` Host stream canvas, `/join/:code` Guest view (placeholder until Phase 5).
+- **Routes:** `/` landing (create or join), `/host/:code` Host stream canvas, `/join/:code` Guest view.
 - **Layout:**
   - `src/types/ws.ts` mirrors the WS contract
   - `src/i18n/en.ts` holds **every** UI string
@@ -210,9 +210,21 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
   - ENDED → `host_pop_next{currentItemId}`. Any `onError` → `song_error`. When idle with songs waiting → `host_pop_next{""}`.
   - Pauses it didn't request → `host_pause`; resuming inside the iframe → `host_resume`.
   - Player calls are wrapped (`SafePlayer`), and `onReady` from a detached iframe is ignored (React StrictMode double mount).
+- **Guest view** (`pages/JoinPage.tsx`, `components/guest/*`, `hooks/useSongSearch.ts`, `lib/guest.ts`):
+  - **Nickname:** an optional step on the first visit (Skip = anonymous); change it from the header, which reconnects.
+  - **Search:** debounced 350 ms, min 2 characters, stale requests aborted, cached per query.
+  - **Search result button:** Add / In queue · Vote / Voted / Playing now. It's disabled with a reason at the 3-song cap or when the queue is locked; voting is never blocked.
+  - **Queue:** big vote toggles, with "You" and a highlight on your own songs.
+  - **Banners:** host away (after the server's grace) and queue locked.
+  - **Pending state:** a button stays pending until the next `queue_updated` or the error with its `requestId`, derived without effects.
+  - **Layout:** phones get one column, and search results temporarily replace the queue. At ≥1024 px it's two columns (search | queue).
+  - **Mobile:** 16 px inputs (no iOS zoom), safe-area padding, tap targets ≥ 44 px.
 - **Host shortcuts:** `S` skip · `P` pause/resume · `L` lock · `H` hide controls (clean stream).
 - **Env** (`frontend/.env.example`): `VITE_BACKEND_URL` (dev proxy target), and `VITE_PUBLIC_URL` (base URL for the QR/join link, e.g. the tunnel URL; empty = page origin).
 - **e2e hook:** in dev builds only, `window.__djHost` exposes `seekNearEnd()` and `lastState()` so `frontend/e2e/host.e2e.mjs` can trigger a real ENDED event. Vite strips it from production builds (verified: absent from `dist`).
+- **Phone test (manual):**
+  - **Same Wi-Fi:** WSL2 needs mirrored networking (`networkingMode=mirrored` in `.wslconfig`) or a `netsh interface portproxy` rule. Then run `VITE_PUBLIC_URL=http://<PC-LAN-IP>:5173 ./scripts/dev.sh` so the QR code points there.
+  - **Any network:** run `cloudflared tunnel --url http://localhost:5173` in a second terminal (a temporary public URL, no account). Set `VITE_PUBLIC_URL` to that URL. Vite already allows `*.trycloudflare.com` hosts (`VITE_ALLOWED_HOSTS` adds more).
 - **Not automatable:** ad-free playback (needs the owner's Premium session) and how the stream looks on Discord. Those stay manual.
 - **Dev proxy:** Vite keeps the Host header, so the backend's same-host Origin check passes without `ALLOWED_ORIGINS`.
 
@@ -226,14 +238,14 @@ Each service's commands are filled in as that phase lands.
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
-| **e2e (Host view)** | — | `./scripts/e2e.sh` (or `cd frontend && npm run e2e`): starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), drives the Host page in headless Chromium with two `wsclient` guests, and tears everything down. 18 checks: vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, no console errors. Screenshots in `frontend/e2e/artifacts/` | — |
+| **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (18 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party. **Guest (25 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, 3-song cap, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phases 0–4 done. Phase 5 is next.
+**Status:** Phases 0–5 done. Phase 6 (Docker Compose + CI/CD) is next.
 
 ## Phase 0 findings (2026-11-13; details in `spike/README.md`)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.

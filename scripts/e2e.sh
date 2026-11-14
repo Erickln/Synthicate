@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Automated Host-view acceptance test: starts the local stack on a throwaway MongoDB (never Atlas),
-# runs the headless browser test with two simulated guests, then tears everything down.
+# Automated acceptance tests: starts the local stack on a throwaway MongoDB (never Atlas), runs every
+# frontend/e2e/*.e2e.mjs browser test (Host view, Guest view), then tears everything down.
 #
-#   ./scripts/e2e.sh            # exit code 0 = all checks passed
+#   ./scripts/e2e.sh            # all tests; exit code 0 = all checks passed
+#   ./scripts/e2e.sh guest      # only tests whose file name contains "guest"
 #
 # Needs: Docker, Go, Node, and a Playwright Chromium (`cd frontend && npx playwright install chromium`
 # if none is cached). Uses its own ports (15173, 18080, 18001, 27029) and container names, so it
@@ -47,10 +48,16 @@ done
 curl -sf "http://localhost:$FRONTEND_PORT/api/health" >/dev/null || { log "stack not healthy after 120s; see $LOG"; exit 1; }
 log "stack ready, running browser test…"
 
-set +e
-(cd "$ROOT/frontend" && BASE="http://localhost:$FRONTEND_PORT" WS_URL="ws://localhost:$BACKEND_PORT/ws" \
-  WSCLIENT="$ROOT/backend/bin/wsclient" OUT="$ROOT/frontend/e2e/artifacts" node e2e/host.e2e.mjs)
-STATUS=$?
-set -e
-[[ $STATUS -eq 0 ]] && log "PASSED" || log "FAILED (exit $STATUS); stack log: $LOG"
+STATUS=0
+FAILED=()
+for test in "$ROOT"/frontend/e2e/*.e2e.mjs; do
+  name="$(basename "$test" .e2e.mjs)"
+  [[ -n "${1:-}" && "$name" != *"$1"* ]] && continue
+  if ! (cd "$ROOT/frontend" && BASE="http://localhost:$FRONTEND_PORT" WS_URL="ws://localhost:$BACKEND_PORT/ws" \
+    WSCLIENT="$ROOT/backend/bin/wsclient" OUT="$ROOT/frontend/e2e/artifacts" node "e2e/$name.e2e.mjs"); then
+    STATUS=1
+    FAILED+=("$name")
+  fi
+done
+[[ $STATUS -eq 0 ]] && log "ALL PASSED" || log "FAILED: ${FAILED[*]} (stack log: $LOG)"
 exit $STATUS

@@ -26,3 +26,18 @@ export const BanIcon = ({ className }: P) => (
 export const VoteIcon = ({ className }: P) => (
   <svg {...base(className)}><path d="M12 4.5 4.5 14h5v5.5h5V14h5L12 4.5Z" /></svg>
 )
+export const SearchIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M10.5 3a7.5 7.5 0 0 1 5.96 12.05l4.25 4.24a1 1 0 0 1-1.42 1.42l-4.24-4.25A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z" /></svg>
+)
+export const PencilIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M15.6 3.6a2 2 0 0 1 2.8 0l2 2a2 2 0 0 1 0 2.8L9.2 19.6a1 1 0 0 1-.46.26l-4.5 1.1a1 1 0 0 1-1.2-1.2l1.1-4.5a1 1 0 0 1 .26-.46L15.6 3.6Z" /></svg>
+)
+export const CheckIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M9.3 16.6 4.7 12a1 1 0 0 0-1.4 1.4l5.3 5.3a1 1 0 0 0 1.4 0L20.7 7.4A1 1 0 0 0 19.3 6L9.3 16.6Z" /></svg>
+)
+export const PlusIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M12 4a1 1 0 0 1 1 1v6h6a1 1 0 1 1 0 2h-6v6a1 1 0 1 1-2 0v-6H5a1 1 0 1 1 0-2h6V5a1 1 0 0 1 1-1Z" /></svg>
+)
+export const AlertIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 5a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0V8a1 1 0 0 1 1-1Zm0 8.5a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5Z" /></svg>
+)

@@ -7,67 +7,16 @@
 // Env: BASE (default http://localhost:5173), WS_URL (default ws://localhost:8080/ws),
 //      WSCLIENT (path to the wsclient binary), OUT (screenshot dir), CHROMIUM_PATH (optional).
 import { chromium } from 'playwright-core'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { BASE, OUT, appErrors, cliGuest, createRoom, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
 
-const BASE = process.env.BASE ?? 'http://localhost:5173'
-const WS_URL = process.env.WS_URL ?? 'ws://localhost:8080/ws'
-const WSCLIENT = process.env.WSCLIENT
-const OUT = process.env.OUT ?? 'e2e/artifacts'
-mkdirSync(OUT, { recursive: true })
+const { ok, fail, check, finish } = reporter('Host view e2e')
+const guest = cliGuest
 
-function findChromium() {
-  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH
-  const cache = join(homedir(), '.cache', 'ms-playwright')
-  const dirs = existsSync(cache) ? readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse() : []
-  for (const d of dirs) {
-    for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-win/chrome.exe']) {
-      const p = join(cache, d, sub)
-      if (existsSync(p)) return p
-    }
-  }
-  throw new Error('No Chromium found. Run `npx playwright install chromium` or set CHROMIUM_PATH.')
-}
-
-const results = []
-const ok = (name, detail = '') => { results.push(['PASS', name]); console.log(`  \x1b[32mPASS\x1b[0m ${name} ${detail}`) }
-const fail = (name, detail = '') => { results.push(['FAIL', name]); console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail}`) }
-const check = (cond, name, detail = '') => (cond ? ok(name, detail) : fail(name, detail))
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-async function waitFor(fn, ms = 15000, step = 200) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    const v = await fn()
-    if (v) return v
-    await sleep(step)
-  }
-  return null
-}
-
-function guest(nick, code) {
-  const p = spawn(WSCLIENT, ['-url', WS_URL, '-room', code, '-nick', nick], { stdio: ['pipe', 'pipe', 'pipe'] })
-  const lines = []
-  const collect = (d) => lines.push(...String(d).split('\n').filter(Boolean))
-  p.stdout.on('data', collect)
-  p.stderr.on('data', collect)
-  return {
-    say: (cmd) => p.stdin.write(cmd + '\n'),
-    has: (re) => lines.some((l) => re.test(l)),
-    count: (re) => lines.filter((l) => re.test(l)).length,
-    tail: (n = 6) => lines.slice(-n).join('\n'),
-    kill: () => p.kill(),
-  }
-}
-
-if (!WSCLIENT) throw new Error('WSCLIENT env var (path to the wsclient binary) is required')
 const browser = await chromium.launch({ executablePath: findChromium(), args: ['--mute-audio'] })
 const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
 const consoleErrors = []
-page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
-page.on('pageerror', (e) => consoleErrors.push(String(e)))
+trackConsole(page, consoleErrors)
 
 const titles = () => page.$$eval('[data-testid=queue-item]', (els) => els.map((e) => `${e.dataset.title} (${e.dataset.votes})`))
 const nowTitle = () => page.locator('[data-testid=now-title]').textContent({ timeout: 500 }).catch(() => null)
@@ -75,13 +24,8 @@ const shot = (name) => page.screenshot({ path: join(OUT, name) })
 
 let ann, bob
 try {
-  console.log('Host view e2e')
-
   // 1. Landing -> create room -> host page with code + QR + live socket
-  await page.goto(BASE)
-  await page.click('[data-testid=create-room]')
-  await page.waitForURL(/\/host\/[A-Z0-9]{4}$/, { timeout: 10000 })
-  const code = (await page.textContent('[data-testid=room-code]')).trim()
+  const code = await createRoom(page)
   const joinUrl = await page.textContent('[data-testid=join-url]')
   check(code.length === 4 && (await page.locator('[data-testid=room-qr]').count()) === 1 && joinUrl.endsWith(`/join/${code}`),
     'create room → host page with code + QR', `code=${code}`)
@@ -151,7 +95,7 @@ try {
   await sleep(4500)
   const broken = await page.locator('[data-testid=crash-screen], [data-testid=end-screen]').count()
   const connOpen = (await page.getAttribute('[data-testid=conn-status]', 'data-status').catch(() => null)) === 'open'
-  const lastHost = bob.tail(400).split('\n').filter((l) => l.includes('host connected')).at(-1) ?? ''
+  const lastHost = bob.lines().join('\n').split('\n').filter((l) => l.includes('host connected')).at(-1) ?? ''
   const overlayText = (await page.locator('[data-testid=start-overlay]').count()) ? await page.textContent('[data-testid=start-overlay] h1') : null
   const started = await page.getAttribute('[data-testid=player]', 'data-started')
   if (broken || !connOpen || lastHost.includes('false')) fail('refresh: page alive + host reconnected', `broken=${broken} conn=${connOpen} ${lastHost}`)
@@ -173,12 +117,10 @@ try {
 } catch (e) {
   fail('unexpected exception', String(e).split('\n')[0])
 } finally {
-  const appErrors = consoleErrors.filter((e) => !/youtube|doubleclick|googlevideo|ERR_BLOCKED|favicon|Failed to load resource/i.test(e))
-  check(appErrors.length === 0, 'no app console errors', appErrors.slice(0, 3).join(' | '))
+  const errs = appErrors(consoleErrors)
+  check(errs.length === 0, 'no app console errors', errs.slice(0, 3).join(' | '))
   ann?.kill()
   bob?.kill()
   await browser.close()
-  const failed = results.filter((r) => r[0] === 'FAIL').length
-  console.log(`\n${results.length - failed}/${results.length} checks passed. Screenshots: ${OUT}`)
-  process.exit(failed ? 1 : 0)
+  process.exit(finish() ? 1 : 0)
 }

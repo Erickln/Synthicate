@@ -12,6 +12,8 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     server: {
       host: true, // reachable from phones on the LAN
+      // Allow temporary Cloudflare quick tunnels (`cloudflared tunnel --url ...`) for phone tests.
+      allowedHosts: ['.trycloudflare.com', ...(env.VITE_ALLOWED_HOSTS ? env.VITE_ALLOWED_HOSTS.split(',') : [])],
       proxy: {
         '/api': { target: backend },
         '/ws': { target: backend, ws: true },
