@@ -66,9 +66,21 @@ func run() error {
 		AllowedOrigins: cfg.AllowedOrigins,
 		Logger:         logger,
 	})
+	var static http.Handler
+	if cfg.StaticDir != "" {
+		if static, err = api.StaticHandler(cfg.StaticDir); err != nil {
+			return err
+		}
+		logger.Info("serving frontend", "dir", cfg.StaticDir)
+	}
+	if cfg.PublicURL != "" {
+		logger.Info("public URL", "url", cfg.PublicURL)
+	}
 	handler := api.NewRouter(api.Deps{
 		Rooms:     rooms,
 		WS:        wsHub.Handler(),
+		Static:    static,
+		PublicURL: cfg.PublicURL,
 		Search:    searchClient,
 		PingMongo: func(ctx context.Context) error { return store.Ping(ctx, client) },
 		Logger:    logger,

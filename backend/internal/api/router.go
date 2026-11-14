@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +32,8 @@ type Deps struct {
 	PingMongo func(ctx context.Context) error
 	Logger    *slog.Logger
 	WS        http.Handler // GET /ws (WebSocket hub); optional
+	Static    http.Handler // built SPA (party mode); optional
+	PublicURL string       // public base URL for join links/QR (e.g. the quick-tunnel URL); optional
 
 	// Optional overrides (tests). Zero values use production defaults.
 	CreateLimiter *RateLimiter
@@ -59,7 +62,11 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(s.logRequests)
 	r.Use(middleware.Recoverer)
 
-	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		if d.Static != nil && !strings.HasPrefix(req.URL.Path, "/api/") && req.URL.Path != "/ws" {
+			d.Static.ServeHTTP(w, req)
+			return
+		}
 		writeError(w, http.StatusNotFound, "not_found", "route not found")
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
@@ -71,6 +78,7 @@ func NewRouter(d Deps) http.Handler {
 	}
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", s.health)
+		r.Get("/config", s.config)
 		r.With(d.CreateLimiter.Middleware).Post("/rooms", s.createRoom)
 		r.Get("/rooms/{code}", s.getRoom)
 		r.With(d.SearchLimiter.Middleware).Get("/search", s.search)

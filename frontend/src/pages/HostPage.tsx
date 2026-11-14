@@ -3,6 +3,7 @@ import { useParams } from 'react-router'
 import { ConfirmDialog, ConnectionPill, EndScreen, Toasts } from '../components/common'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
 import { HostControls, NowPlaying, RoomCodePanel, UpNext } from '../components/host/HostPanels'
+import { usePublicUrl } from '../hooks/usePublicUrl'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { t } from '../i18n/en'
 import { isValidRoomCode } from '../lib/api'
@@ -24,6 +25,7 @@ export default function HostPage() {
 
 function HostRoom({ code, token }: { code: string; token: string }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
+  const publicBase = usePublicUrl()
   const { status, queue, nowPlaying, paused, locked, end, snapshotHadSong } = useRoomStore()
   const playerRef = useRef<HostPlayerHandle>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
@@ -103,7 +105,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
             <ConnectionPill status={status} />
           </div>
         )}
-        <RoomCodePanel code={code} url={joinUrl(code)} />
+        <RoomCodePanel code={code} url={joinUrl(publicBase, code)} />
         <UpNext
           queue={queue}
           showControls={controlsVisible && online}

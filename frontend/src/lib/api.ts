@@ -41,6 +41,13 @@ export interface RoomInfo {
   expiresAt: string
 }
 
+export interface AppConfig {
+  /** Public base URL for join links/QR (the party's quick-tunnel URL); empty when not set. */
+  publicUrl: string
+}
+
+export const getConfig = () => request<AppConfig>('/api/config')
+
 export const createRoom = () => request<CreatedRoom>('/api/rooms', { method: 'POST' })
 
 export const getRoom = (code: string) => request<RoomInfo>(`/api/rooms/${encodeURIComponent(code)}`)

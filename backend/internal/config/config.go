@@ -22,6 +22,10 @@ type Config struct {
 	RoomTTL          time.Duration
 	LogLevel         slog.Level
 
+	// Party mode
+	StaticDir string // serve the built SPA from here (empty: API only, as in dev)
+	PublicURL string // public base URL shown in the QR / join link (e.g. the quick-tunnel URL)
+
 	// WebSocket hub
 	AllowedOrigins    []string
 	HostGrace         time.Duration
@@ -42,6 +46,9 @@ func Load() (Config, error) {
 		SearchCacheTTL:   dur("SEARCH_CACHE_TTL", 2*time.Minute, &errs),
 		SearchCacheMax:   integer("SEARCH_CACHE_MAX", 500, &errs),
 		RoomTTL:          dur("ROOM_TTL", 12*time.Hour, &errs),
+
+		StaticDir: strings.TrimSpace(os.Getenv("STATIC_DIR")),
+		PublicURL: strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
 
 		AllowedOrigins:    list("ALLOWED_ORIGINS"),
 		HostGrace:         dur("HOST_GRACE", 3*time.Second, &errs),

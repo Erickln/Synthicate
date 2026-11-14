@@ -157,6 +157,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 
 | Route | Success | Errors |
 |---|---|---|
+| `GET /api/config` | `200 {"publicUrl": "<PUBLIC_URL or empty>"}` | — |
 | `GET /api/health` | `200 {"status":"ok","mongo":"ok"}` | `503 {"status":"degraded","mongo":"down"}` |
 | `POST /api/rooms` | `201 {code, hostToken, expiresAt}` | `429 rate_limited` (3 burst, then 1 per 10 s per IP; `Retry-After` header), `500 internal_error` |
 | `GET /api/rooms/{code}` | `200 {code, locked, createdAt, expiresAt}` (code is case-insensitive) | `400 invalid_room_code`, `404 room_not_found` (also when past `expiresAt`) |
@@ -183,6 +184,8 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 | `ROOM_IDLE_UNLOAD` | `2m` |
 | `MAX_CLIENTS_PER_ROOM` | `100` |
 | `AUTOPLAY_BATCH` | `5` |
+| `STATIC_DIR` | empty (API only). Party mode: path to `frontend/dist`. Served with an SPA fallback; `assets/*` is cached immutable |
+| `PUBLIC_URL` | empty. Party mode: the quick-tunnel URL, exposed via `GET /api/config` for the QR code |
 
 `cmd/server` loads `backend/.env` when it exists. Real env vars win over the file, and `${VAR}` references in it are expanded.
 
@@ -239,6 +242,7 @@ Each service's commands are filled in as that phase lands.
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
 | **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (18 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party. **Guest (25 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, 3-song cap, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
+| **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts the **Cloudflare quick tunnel**, then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
@@ -251,12 +255,20 @@ Each service's commands are filled in as that phase lands.
 | 3 | Real-time sockets, queue rules, autoplay | ✅ |
 | 4 | Host view (stream canvas, playback loop) | ✅ |
 | 5 | Guest view (join, search, vote) | ✅ |
-| 6 | **Local party mode + CI** (replaces "Compose + CI/CD → Proxmox") | next |
-| 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | planned |
+| 6 | **Local party mode + CI** (replaces "Compose + CI/CD → Proxmox") | ✅ |
+| 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | next |
 
-**Status:** Phases 0–5 done. Phase 6 is next.
+**Status:** Phases 0–6 done. Phase 7 (host queue control) is next.
 
-### Phase 6: Local party mode + CI (revised 2026-11-14)
+### Phase 6: Local party mode + CI (done; see "Commands" and `README.md`)
+- **CI** (`.github/workflows/ci.yml`) runs on every push and PR, with three jobs:
+  - **backend:** gofmt, vet, `go test -race` against a `mongo:8` service
+  - **search-service:** pytest
+  - **frontend:** build, lint (oxlint), vitest
+
+  The browser **e2e** job runs only from a manual "Run workflow" trigger, because it uses live YouTube Music. Validate the workflow with `cd backend && go run github.com/rhysd/actionlint/cmd/actionlint@latest ../.github/workflows/ci.yml`.
+
+The original Phase 6 plan follows for reference.
 The owner runs the app on their own PC for each party and shares it through a Cloudflare quick tunnel. There's no server deployment.
 - **`./scripts/party.sh`:** one command, Ctrl-C stops everything.
   1. Builds the frontend (production) and backend.

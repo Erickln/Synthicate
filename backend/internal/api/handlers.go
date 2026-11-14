@@ -23,6 +23,12 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mongo": "ok"})
 }
 
+// config exposes runtime settings the SPA can't know at build time (the quick-tunnel URL changes
+// on every party).
+func (s *server) config(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"publicUrl": s.PublicURL})
+}
+
 type createRoomResponse struct {
 	Code      string    `json:"code"`
 	HostToken string    `json:"hostToken"`
