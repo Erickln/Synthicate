@@ -1,0 +1,95 @@
+"""Normalize raw ytmusicapi results into `Song` objects."""
+
+import re
+from collections.abc import Iterable
+from typing import Any
+
+from app.models import Song
+
+
+def parse_duration(value: Any) -> int | None:
+    """Parse "m:ss" / "h:mm:ss" strings (or ints) into seconds. Returns None if unknown."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if value >= 0 else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    parts = value.strip().split(":")
+    if not 1 <= len(parts) <= 3 or not all(p.isdigit() for p in parts):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
+THUMB_SIZE = 544
+_GOOGLE_SIZE_RE = re.compile(r"=w\d+-h\d+")
+
+
+def upscale_thumbnail(url: str) -> str:
+    """Search results only carry 60/120px art; Google image URLs accept a larger size suffix."""
+    if "googleusercontent.com" not in url:
+        return url
+    return _GOOGLE_SIZE_RE.sub(f"=w{THUMB_SIZE}-h{THUMB_SIZE}", url, count=1)
+
+
+def pick_thumbnail(thumbs: Any) -> str:
+    """Return the URL of the widest thumbnail (upscaled when possible), or "" if there are none."""
+    if not isinstance(thumbs, list):
+        return ""
+    candidates = [t for t in thumbs if isinstance(t, dict) and t.get("url")]
+    if not candidates:
+        return ""
+    return upscale_thumbnail(max(candidates, key=lambda t: t.get("width") or 0)["url"])
+
+
+def join_artists(artists: Any) -> str:
+    if not isinstance(artists, list):
+        return ""
+    names = [a.get("name") for a in artists if isinstance(a, dict) and a.get("name")]
+    return ", ".join(names)
+
+
+def to_song(raw: Any) -> Song | None:
+    """Convert one raw track dict. Returns None when required fields are missing."""
+    if not isinstance(raw, dict):
+        return None
+    video_id = raw.get("videoId")
+    title = raw.get("title")
+    if not video_id or not title:
+        return None
+    duration = parse_duration(raw.get("duration_seconds"))
+    if duration is None:
+        duration = parse_duration(raw.get("duration") or raw.get("length"))
+    if duration is None:
+        return None
+    return Song(
+        video_id=video_id,
+        title=title,
+        artist=join_artists(raw.get("artists")),
+        thumbnail=pick_thumbnail(raw.get("thumbnails") or raw.get("thumbnail")),
+        duration_seconds=duration,
+    )
+
+
+def normalize(
+    items: Iterable[Any],
+    *,
+    max_seconds: int,
+    limit: int,
+    exclude: set[str] | None = None,
+) -> list[Song]:
+    """Convert, drop unusable or too-long tracks, de-duplicate by videoId, and cap at `limit`."""
+    seen: set[str] = set(exclude or ())
+    out: list[Song] = []
+    for raw in items:
+        song = to_song(raw)
+        if song is None or song.duration_seconds > max_seconds or song.video_id in seen:
+            continue
+        seen.add(song.video_id)
+        out.append(song)
+        if len(out) >= limit:
+            break
+    return out

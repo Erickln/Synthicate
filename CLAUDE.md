@@ -83,6 +83,17 @@ Server → client:
 | `room_closed` | `{ reason: string }` |
 | `error` | `{ code: string, message: string }` (codes such as `cap_reached`, `queue_locked`, `banned`, `not_host`, `song_unplayable`) |
 
+## Search service API (internal, port 8000 in the container)
+Only the Go backend calls it. Every response is JSON.
+- `GET /health` → `{"status":"ok"}` (liveness; does not call YouTube)
+- `GET /search?q=&limit=` → `Song[]`. YouTube Music `songs` filter; `limit` defaults to 20, range 1–50.
+- `GET /radio?videoId=&limit=` → `Song[]`. `get_watch_playlist(radio=True)` with the seed track excluded; `limit` defaults to 10, range 1–50.
+- Every `Song` has a `videoId`, a known `durationSeconds` of at most 600, and is unique by `videoId`. Thumbnails are upscaled to 544px when the URL is a Google image URL.
+- Errors: `{"error":{"code","message"}}`.
+  - `400` with code `empty_query`, `query_too_long` (more than 200 chars), `invalid_video_id`, or `invalid_request`
+  - `502 upstream_error`, `504 upstream_timeout` (`SEARCH_TIMEOUT_SECONDS`, default 8), `500 internal_error`
+- Env: see `search-service/.env.example`. No secrets; ytmusicapi runs unauthenticated.
+
 ## REST API (planned, Phase 2)
 - `POST /api/rooms` → `{ code, hostToken }`
 - `GET /api/rooms/{code}` → `200` if the room exists, `404` if not
@@ -94,7 +105,7 @@ Each service's commands are filled in as that phase lands.
 | Service | Build | Test | Run |
 |---|---|---|---|
 | spike | — | manual | `cd spike && python3 -m http.server 8000` → http://localhost:8000/playback.html |
-| search-service | `docker build -t democrajam-search search-service` | _Phase 1_ | _Phase 1_ |
+| search-service | `docker build -t democrajam-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 democrajam-search` |
 | backend | _Phase 2_ | `go test ./...`, `go vet ./...`, `go test -race ./...` | _Phase 2_ |
 | frontend | `npm run build` | `npm run lint` | `npm run dev` |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
@@ -102,7 +113,7 @@ Each service's commands are filled in as that phase lands.
 ## Phases
 0. Playback spike (throwaway) · 1. Search service · 2. Core backend + DB · 3. WebSockets · 4. Host view · 5. Guest view · 6. Compose + CI/CD
 
-**Status:** Phase 0 done. Phase 1 is next.
+**Status:** Phases 0–1 done. Phase 2 is next.
 
 ## Phase 0 findings (user-confirmed 2026-11-13; detailed logs not captured)
 - Playback in the iFrame player is ad-free with the Host signed in to YouTube Premium in the same browser.
