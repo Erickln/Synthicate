@@ -46,12 +46,14 @@ interface ResultsProps {
   pending: number
   /** Host's per-guest limit; 0 = unlimited. The host's own drawer passes 0. */
   songLimit: number
+  /** False when the host turned music videos off: video results are shown but can't be added. */
+  acceptVideos?: boolean
   isPending: (key: string) => boolean
   onAdd: (song: Song) => void
   onToggleVote: (item: QueueItem) => void
 }
 
-export function SearchResults({ search, queue, nowPlaying, locked, pending, songLimit, isPending, onAdd, onToggleVote }: ResultsProps) {
+export function SearchResults({ search, queue, nowPlaying, locked, pending, songLimit, acceptVideos = true, isPending, onAdd, onToggleVote }: ResultsProps) {
   const block = addBlockReason(locked, pending, songLimit)
   if (search.status === 'idle') return null
   const message =
@@ -86,6 +88,7 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
               </p>
             </div>
             <ResultAction
+              videosOff={!acceptVideos && song.kind === 'video'}
               songLimit={songLimit}
               song={song}
               queue={queue}
@@ -103,6 +106,7 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
 }
 
 function ResultAction({
+  videosOff,
   songLimit,
   song,
   queue,
@@ -112,6 +116,7 @@ function ResultAction({
   onAdd,
   onToggleVote,
 }: {
+  videosOff: boolean
   songLimit: number
   song: Song
   queue: QueueItem[]
@@ -149,6 +154,13 @@ function ResultAction({
   }
   // 'add' or 'autoplay' (adding an autoplay song promotes it, so the cap and lock apply)
   const busy = isPending(song.videoId)
+  if (videosOff) {
+    return (
+      <button disabled className={`${base} bg-surface-2 text-muted`} data-testid="result-action" data-state="videos-off">
+        {t.guest.videosOff}
+      </button>
+    )
+  }
   if (block) {
     return (
       <button disabled className={`${base} bg-surface-2 text-muted`} data-testid="result-action" data-state={`blocked-${block}`}>

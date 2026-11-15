@@ -31,7 +31,10 @@ Notes:
 - Rooms are saved between runs (Docker volume `democrajam-mongo`). `./scripts/party.sh --reset-data` wipes them.
 - `--no-tunnel` runs local-only. `--no-open` doesn't open the browser. Ports can be changed with `PARTY_PORT`, `PARTY_MONGO_PORT` and `PARTY_SEARCH_PORT`.
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
-- Host shortcuts: `A` add song · `S` skip · `P` pause · `L` lock queue · `Q` show/hide QR · `H` hide controls for a clean stream.
+- Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` hide controls for a clean stream.
+- **Moderators:** in the "People here" list, click **Make moderator** next to a friend. They can skip, pause, restart, reorder, remove, ban and lock from their phone, but can't end the party, clear the queue, change the video setting, import playlists or promote others.
+- **Playlist import:** in **Add song**, paste a public YouTube Music playlist link to append its tracks (up to 200). Auto-generated YouTube Music mixes need a signed-in account and can't be imported.
+- **Copy public link** puts the friends' link on your clipboard. **Accept music videos** decides whether official music videos (not just songs) can be queued.
 - Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 
 ## Development

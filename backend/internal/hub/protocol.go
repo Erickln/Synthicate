@@ -29,7 +29,24 @@ const (
 	TypeHostUnpinSong  = "host_unpin_song"
 	TypeHostSongLimit  = "host_set_song_limit"
 	TypeHostPlayback   = "host_playback"
+	TypeHostRestart    = "host_restart_song"
+	TypeHostClearQueue = "host_clear_queue"
+	TypeHostSetMod     = "host_set_moderator"
+	TypeHostVideos     = "host_set_accept_videos"
+	TypeHostImport     = "host_import_playlist"
 )
+
+// Who may send each privileged message. Moderators get everything except these host-only ones.
+var hostOnlyTypes = map[string]bool{
+	TypeHostCloseRoom: true, TypeHostSetMod: true, TypeHostClearQueue: true, TypeHostVideos: true, TypeHostImport: true,
+	// Sent by the host's player itself (it is the party's master timeline).
+	TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true,
+}
+
+var moderatorTypes = map[string]bool{
+	TypeHostSkip: true, TypeHostPause: true, TypeHostResume: true, TypeHostRestart: true, TypeHostRemoveSong: true,
+	TypeHostBanGuest: true, TypeHostMoveSong: true, TypeHostUnpinSong: true, TypeHostLockQueue: true, TypeHostSongLimit: true,
+}
 
 // Server -> client message types.
 const (
@@ -39,6 +56,16 @@ const (
 	TypeHostStatus   = "host_status"
 	TypeRoomClosed   = "room_closed"
 	TypeError        = "error"
+	TypeRoster       = "roster_updated"
+	TypeRoleUpdated  = "role_updated"
+	TypeImportDone   = "import_done"
+)
+
+// Roles.
+const (
+	RoleHost      = "host"
+	RoleModerator = "moderator"
+	RoleGuest     = "guest"
 )
 
 // Error codes (in addition to the room.Code* rule codes).
@@ -52,6 +79,9 @@ const (
 	CodeRoomFull         = "room_full"
 	CodeRoomNotFound     = "room_not_found"
 	CodeNotHost          = "not_host"
+	CodeNotAllowed       = "not_allowed" // moderators can't do host-only actions
+	CodeInvalidPlaylist  = "invalid_playlist"
+	CodeImportFailed     = "import_failed"
 	CodeSongUnplayable   = "song_unplayable"
 	CodeRateLimited      = "rate_limited"
 	CodeInternal         = "internal_error"
@@ -132,6 +162,39 @@ type PlaybackPayload struct {
 	PositionMs int64  `json:"positionMs"`
 }
 
+type SetModPayload struct {
+	PublicID  string `json:"publicId"`
+	Moderator bool   `json:"moderator"`
+}
+
+type VideosPayload struct {
+	Accept bool `json:"accept"`
+}
+
+type ImportPayload struct {
+	URL string `json:"url"`
+}
+
+type RosterUser struct {
+	PublicID string `json:"publicId"`
+	Nickname string `json:"nickname,omitempty"`
+	Role     string `json:"role"`
+}
+
+type RosterPayload struct {
+	Users []RosterUser `json:"users"`
+}
+
+type RolePayload struct {
+	Role string `json:"role"`
+}
+
+type ImportDonePayload struct {
+	Title   string `json:"title"`
+	Added   int    `json:"added"`
+	Skipped int    `json:"skipped"`
+}
+
 type SongLimitPayload struct {
 	Limit int `json:"limit"` // 0 = unlimited
 }
@@ -139,7 +202,7 @@ type SongLimitPayload struct {
 // --- Server -> client payloads ---
 
 type JoinedPayload struct {
-	Role     string `json:"role"` // "host" | "guest"
+	Role     string `json:"role"` // "host" | "moderator" | "guest"
 	PublicID string `json:"publicId"`
 	Code     string `json:"code"`
 }
@@ -163,9 +226,10 @@ type QueueItemDTO struct {
 }
 
 type QueueUpdatedPayload struct {
-	Queue     []QueueItemDTO `json:"queue"`
-	Locked    bool           `json:"locked"`
-	SongLimit int            `json:"songLimit"` // max waiting songs per guest; 0 = unlimited
+	Queue        []QueueItemDTO `json:"queue"`
+	Locked       bool           `json:"locked"`
+	SongLimit    int            `json:"songLimit"` // max waiting songs per guest; 0 = unlimited
+	AcceptVideos bool           `json:"acceptVideos"`
 }
 
 type NowPlayingPayload struct {

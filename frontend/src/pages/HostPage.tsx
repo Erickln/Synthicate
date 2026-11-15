@@ -4,6 +4,7 @@ import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer
 import { AddSongDrawer } from '../components/host/AddSongDrawer'
 import { HostControls, JoinPanel, NowPlaying, UpNext } from '../components/host/HostPanels'
 import { SortableQueue } from '../components/host/SortableQueue'
+import { PeopleList } from '../components/PeopleList'
 import { usePublicUrl } from '../hooks/usePublicUrl'
 import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
@@ -15,7 +16,7 @@ import { getShowQr, setShowQr } from '../lib/prefs'
 import { useRoomStore } from '../stores/roomStore'
 import type { QueueItem } from '../types/ws'
 
-type Dialog = { kind: 'end' } | { kind: 'ban'; item: QueueItem } | null
+type Dialog = { kind: 'end' } | { kind: 'clear' } | { kind: 'ban'; item: QueueItem } | null
 
 type Claim = { status: 'claiming' } | { status: 'ready'; code: string; token: string } | { status: 'forbidden' } | { status: 'error' }
 
@@ -69,7 +70,7 @@ export default function HostPage() {
 function HostRoom({ code, token, onRestart }: { code: string; token: string; onRestart: (label: string) => React.ReactNode }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
-  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, end } = useRoomStore()
+  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, roster, publicId, end } = useRoomStore()
   const [volume, setVolume] = useLocalVolume()
   const [showQr, setShowQrState] = useState(getShowQr)
   const toggleQr = useCallback(() => {
@@ -102,6 +103,22 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
 
   const toggleLock = useCallback(() => send('host_lock_queue', { locked: !locked }), [locked, send])
 
+  const restart = useCallback(() => {
+    if (nowPlaying) send('host_restart_song', { currentItemId: nowPlaying.id })
+  }, [nowPlaying, send])
+
+  // Host-only: copy the public link (the party's tunnel URL) to share it.
+  const copyUrl = useCallback(async () => {
+    const url = `${publicBase}/`
+    const store = useRoomStore.getState()
+    try {
+      await navigator.clipboard.writeText(url)
+      store.pushToast(t.host.copied, 'info')
+    } catch {
+      store.pushToast(t.host.copyFailed + url, 'info')
+    }
+  }, [publicBase])
+
   // Keyboard shortcuts (ignored while typing or while a dialog is open).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -124,6 +141,9 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         case 'q':
           toggleQr()
           break
+        case 'r':
+          restart()
+          break
         case 'a':
           if (online) {
             setControlsVisible(true)
@@ -137,7 +157,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, adding, online, skip, togglePause, toggleLock, toggleQr])
+  }, [dialog, adding, online, skip, togglePause, toggleLock, toggleQr, restart])
 
   if (end) return <EndScreen reason={end} action={end === 'room_closed' || end === 'room_not_found' ? onRestart(t.session.newParty) : undefined} />
 
@@ -164,6 +184,11 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
             onVolume={setVolume}
             showQr={showQr}
             onToggleQr={toggleQr}
+            onRestart={restart}
+            onClearQueue={() => setDialog({ kind: 'clear' })}
+            acceptVideos={acceptVideos}
+            onAcceptVideos={(accept) => send('host_set_accept_videos', { accept })}
+            onCopyUrl={copyUrl}
           />
         )}
       </div>
@@ -175,6 +200,14 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
           </div>
         )}
         {showQr && <JoinPanel url={`${publicBase}/`} />}
+        {controlsVisible && (
+          <PeopleList
+            users={roster}
+            myPublicId={publicId}
+            canManage={online}
+            onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
+          />
+        )}
         {controlsVisible && online ? (
           <SortableQueue
             queue={queue}
@@ -196,6 +229,17 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
           onConfirm={() => {
             setDialog(null)
             send('host_close_room', {})
+          }}
+        />
+      )}
+      {dialog?.kind === 'clear' && (
+        <ConfirmDialog
+          title={t.host.confirmClearTitle}
+          body={t.host.confirmClearBody}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            setDialog(null)
+            send('host_clear_queue', {})
           }}
         />
       )}

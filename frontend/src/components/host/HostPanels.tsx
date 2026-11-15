@@ -168,16 +168,21 @@ export function HostControls({
   canSkip,
   onSkip,
   onPauseToggle,
+  onRestart,
   onLockToggle,
   onEnd,
   onHide,
   onAddSong,
+  onClearQueue,
   songLimit,
   onSongLimit,
+  acceptVideos,
+  onAcceptVideos,
   volume,
   onVolume,
   showQr,
   onToggleQr,
+  onCopyUrl,
 }: {
   disabled: boolean
   paused: boolean
@@ -185,58 +190,87 @@ export function HostControls({
   canSkip: boolean
   onSkip: () => void
   onPauseToggle: () => void
+  onRestart: () => void
   onLockToggle: () => void
   onEnd: () => void
   onHide: () => void
   onAddSong: () => void
+  onClearQueue: () => void
   songLimit: number
   onSongLimit: (limit: number) => void
+  acceptVideos: boolean
+  onAcceptVideos: (accept: boolean) => void
   volume: VolumeState
   onVolume: (v: VolumeState) => void
   showQr: boolean
   onToggleQr: () => void
+  onCopyUrl: () => void
 }) {
-  const btn = 'inline-flex items-center gap-2 rounded-xl bg-surface-2 px-5 py-3 font-semibold hover:bg-line disabled:opacity-40'
+  const btn = 'inline-flex items-center gap-1.5 rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm font-semibold hover:bg-line disabled:opacity-40'
   return (
-    <section className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface px-5 py-4" data-testid="host-controls">
-      <button className={`${btn} bg-accent text-white hover:bg-accent-2`} disabled={disabled} onClick={onAddSong} data-testid="ctl-add">
-        <PlusIcon /> {t.host.controls.addSong}
-      </button>
-      <button className={btn} disabled={disabled || !canSkip} onClick={onSkip} data-testid="ctl-skip">
-        <SkipIcon /> {t.host.controls.skip}
-      </button>
-      <button className={btn} disabled={disabled || !canSkip} onClick={onPauseToggle} data-testid="ctl-pause">
-        {paused ? <PlayIcon /> : <PauseIcon />} {paused ? t.host.controls.resume : t.host.controls.pause}
-      </button>
-      <button className={btn} disabled={disabled} onClick={onLockToggle} data-testid="ctl-lock">
-        {locked ? <UnlockIcon /> : <LockIcon />} {locked ? t.host.controls.unlock : t.host.controls.lock}
-      </button>
-      <button className={`${btn} text-accent-2`} disabled={disabled} onClick={onEnd} data-testid="ctl-end">
-        <CloseIcon /> {t.host.controls.endParty}
-      </button>
-      <label className="flex items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 text-sm font-semibold">
-        {t.host.controls.songLimit}
-        <select
-          value={songLimit}
-          disabled={disabled}
-          onChange={(e) => onSongLimit(Number(e.target.value))}
-          className="rounded-lg bg-line px-2 py-1 font-bold outline-none focus:ring-2 focus:ring-accent"
-          data-testid="ctl-song-limit"
-        >
-          {SONG_LIMITS.map((n) => (
-            <option key={n} value={n}>
-              {n === 0 ? t.host.controls.unlimited : n}
-            </option>
-          ))}
-        </select>
-      </label>
-      <button className={btn} onClick={onToggleQr} data-testid="ctl-qr">
-        <QrIcon /> {showQr ? t.host.hideQr : t.host.showQr}
-      </button>
-      <VolumeControl volume={volume} onChange={onVolume} className="w-44" />
-      <button className="ml-auto rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2" onClick={onHide} title={t.host.controls.shortcuts}>
-        {t.host.controls.hide} (H)
-      </button>
+    <section className="flex flex-col gap-3 rounded-2xl bg-surface px-5 py-4" data-testid="host-controls">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={`${btn} bg-accent text-white hover:bg-accent-2`} disabled={disabled} onClick={onAddSong} data-testid="ctl-add">
+          <PlusIcon className="h-4 w-4" /> {t.host.controls.addSong}
+        </button>
+        <button className={btn} disabled={disabled || !canSkip} onClick={onSkip} data-testid="ctl-skip">
+          <SkipIcon className="h-4 w-4" /> {t.host.controls.skip}
+        </button>
+        <button className={btn} disabled={disabled || !canSkip} onClick={onPauseToggle} data-testid="ctl-pause">
+          {paused ? <PlayIcon className="h-4 w-4" /> : <PauseIcon className="h-4 w-4" />} {paused ? t.host.controls.resume : t.host.controls.pause}
+        </button>
+        <button className={btn} disabled={disabled || !canSkip} onClick={onRestart} data-testid="ctl-restart">
+          ↺ {t.host.controls.restart}
+        </button>
+        <button className={btn} disabled={disabled} onClick={onLockToggle} data-testid="ctl-lock">
+          {locked ? <UnlockIcon className="h-4 w-4" /> : <LockIcon className="h-4 w-4" />} {locked ? t.host.controls.unlock : t.host.controls.lock}
+        </button>
+        <button className={btn} disabled={disabled} onClick={onClearQueue} data-testid="ctl-clear">
+          <CloseIcon className="h-4 w-4" /> {t.host.controls.clearQueue}
+        </button>
+        <VolumeControl volume={volume} onChange={onVolume} className="ml-auto w-48" />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 text-sm font-semibold">
+          {t.host.controls.songLimit}
+          <select
+            value={songLimit}
+            disabled={disabled}
+            onChange={(e) => onSongLimit(Number(e.target.value))}
+            className="rounded-lg bg-line px-2 py-1 font-bold outline-none focus:ring-2 focus:ring-accent"
+            data-testid="ctl-song-limit"
+          >
+            {SONG_LIMITS.map((n) => (
+              <option key={n} value={n}>
+                {n === 0 ? t.host.controls.unlimited : n}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 text-sm font-semibold">
+          <input
+            type="checkbox"
+            checked={acceptVideos}
+            disabled={disabled}
+            onChange={(e) => onAcceptVideos(e.target.checked)}
+            className="h-4 w-4 accent-accent"
+            data-testid="ctl-accept-videos"
+          />
+          {t.host.controls.acceptVideos}
+        </label>
+        <button className={btn} onClick={onToggleQr} data-testid="ctl-qr">
+          <QrIcon className="h-4 w-4" /> {showQr ? t.host.hideQr : t.host.showQr}
+        </button>
+        <button className={btn} onClick={onCopyUrl} data-testid="ctl-copy-url">
+          ⧉ {t.host.copyUrl}
+        </button>
+        <button className={`${btn} text-accent-2`} disabled={disabled} onClick={onEnd} data-testid="ctl-end">
+          <CloseIcon className="h-4 w-4" /> {t.host.controls.endParty}
+        </button>
+        <button className="ml-auto rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2" onClick={onHide} title={t.host.controls.shortcuts}>
+          {t.host.controls.hide} (H)
+        </button>
+      </div>
     </section>
   )
 }

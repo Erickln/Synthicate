@@ -643,3 +643,114 @@ func TestValidateSongKind(t *testing.T) {
 	s.Kind = "podcast"
 	wantCode(t, ValidateSong(s), CodeInvalidSong)
 }
+
+// ---- Phase 9: moderators, videos toggle, clear queue, import ----
+
+func videoSong(id string) Song { s := song(id); s.Kind = KindVideo; return s }
+
+func TestModeratorExemptLikeHost(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	_ = r.SetSongLimit(1)
+	r.Locked = true
+	mod := Actor{GuestID: "guest-mod", Nickname: "mod", IsModerator: true}
+	for i := 0; i < 3; i++ {
+		mustAdd(t, r, mod, song(fmt.Sprintf("m%d", i)), t0, ids)
+	}
+	wantCode(t, r.AddSong(guest("g"), song("g1"), t0, ids), CodeQueueLocked)
+	for _, it := range r.Queue {
+		if it.ByHost {
+			t.Fatal("moderator songs are not Host picks")
+		}
+	}
+}
+
+func TestSetModeratorAndBanDemotes(t *testing.T) {
+	r := newRoom()
+	r.HostPublicID = "hostpid"
+	if err := r.SetModerator("p1", true); err != nil || !r.IsModerator("p1") {
+		t.Fatalf("promote: %v", err)
+	}
+	_ = r.SetModerator("p1", true) // idempotent
+	if len(r.Moderators) != 1 {
+		t.Fatalf("moderators = %v", r.Moderators)
+	}
+	wantCode(t, r.SetModerator("hostpid", true), CodeInvalidLimit)
+	wantCode(t, r.SetModerator("", true), CodeInvalidLimit)
+	r.Ban("p1")
+	if r.IsModerator("p1") {
+		t.Fatal("ban must remove the moderator role")
+	}
+	_ = r.SetModerator("p2", true)
+	_ = r.SetModerator("p2", false)
+	if r.IsModerator("p2") {
+		t.Fatal("revoke failed")
+	}
+}
+
+func TestVideosToggle(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), videoSong("v1"), t0, ids) // allowed by default
+	r.RejectVideos = true
+	wantCode(t, r.AddSong(guest("b"), videoSong("v2"), t0, ids), CodeVideosDisabled)
+	wantCode(t, r.AddSong(hostActor, videoSong("v3"), t0, ids), CodeVideosDisabled) // applies to the host too
+	mustAdd(t, r, guest("b"), song("s1"), t0, ids)                                  // songs fine
+	mustAdd(t, r, guest("c"), videoSong("v1"), t0, ids)                             // upvoting a queued video is fine
+	if len(r.Queue) != 2 {
+		t.Fatalf("queued videos must stay: %v", titles(r))
+	}
+	n := r.AddAutoplay([]Song{videoSong("rv"), song("rs")}, t0, ids, 5)
+	if n != 1 || r.Queue[len(r.Queue)-1].Song.Kind == KindVideo {
+		t.Fatalf("radio videos must be skipped: added %d", n)
+	}
+}
+
+func TestClearQueueHoldsAutoplay(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("a1"), t0, ids)
+	mustAdd(t, r, guest("a"), song("a2"), t0, ids)
+	r.Advance(false)
+	r.AddAutoplay([]Song{song("r1")}, t0, ids, 5)
+	r.ClearQueue()
+	if len(r.Queue) != 0 || !r.AutoplayHold || r.NowPlaying == nil {
+		t.Fatalf("clear: queue=%v hold=%v now=%v", titles(r), r.AutoplayHold, r.NowPlaying)
+	}
+	mustAdd(t, r, guest("b"), song("b1"), t0, ids) // a request releases the hold
+	if r.AutoplayHold {
+		t.Fatal("request should release the hold")
+	}
+	r.ClearQueue()
+	r.Advance(false) // and so does the next song
+	if r.AutoplayHold {
+		t.Fatal("next song should release the hold")
+	}
+}
+
+func TestAddImported(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("dup"), t0, ids)
+	bad := song("bad")
+	bad.DurationSeconds = 9999
+	songs := []Song{song("i1"), song("dup"), bad, videoSong("iv"), song("i2"), song("i3")}
+	host := Actor{GuestID: "guest-host", Nickname: "Host", IsHost: true}
+	r.RejectVideos = true
+	added, skipped := r.AddImported(songs, host, t0, ids, 2)
+	if added != 2 || skipped != 4 {
+		t.Fatalf("added=%d skipped=%d", added, skipped)
+	}
+	var imported []string
+	for _, it := range r.Queue {
+		if it.ByHost {
+			imported = append(imported, it.Song.Title)
+			if len(it.Voters) != 1 || it.Voters[0] != "guest-host" {
+				t.Errorf("imported item voters = %v", it.Voters)
+			}
+		}
+	}
+	if !eq(imported, []string{"Song i1", "Song i2"}) {
+		t.Fatalf("imported in order up to the cap: %v", imported)
+	}
+}

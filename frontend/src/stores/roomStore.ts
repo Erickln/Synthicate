@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { t } from '../i18n/en'
 import type { ConnStatus } from '../lib/socket'
-import type { EndReason, ErrorCode, QueueItem, Role, ServerMessage } from '../types/ws'
+import type { EndReason, ErrorCode, QueueItem, Role, RosterUser, ServerMessage } from '../types/ws'
 
 export interface Toast {
   id: number
@@ -18,6 +18,9 @@ export interface RoomData {
   locked: boolean
   /** Max waiting songs per guest; 0 = unlimited. */
   songLimit: number
+  acceptVideos: boolean
+  /** People connected right now (one entry per person). */
+  roster: RosterUser[]
   nowPlaying: QueueItem | null
   paused: boolean
   /** Playback timeline of nowPlaying: position at `receivedAt` (local clock, ms). */
@@ -42,6 +45,8 @@ export const initialRoomData: RoomData = {
   queue: [],
   locked: false,
   songLimit: 0,
+  acceptVideos: true,
+  roster: [],
   nowPlaying: null,
   paused: false,
   positionMs: 0,
@@ -61,7 +66,21 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
     case 'joined':
       return { patch: { role: msg.payload.role, publicId: msg.payload.publicId, code: msg.payload.code, end: null } }
     case 'queue_updated':
-      return { patch: { queue: msg.payload.queue, locked: msg.payload.locked, songLimit: msg.payload.songLimit ?? 0, synced: true } }
+      return {
+        patch: {
+          queue: msg.payload.queue,
+          locked: msg.payload.locked,
+          songLimit: msg.payload.songLimit ?? 0,
+          acceptVideos: msg.payload.acceptVideos ?? true,
+          synced: true,
+        },
+      }
+    case 'roster_updated':
+      return { patch: { roster: msg.payload.users } }
+    case 'role_updated':
+      return { patch: { role: msg.payload.role } }
+    case 'import_done':
+      return { patch: {}, toast: { text: t.host.importDone(msg.payload.title, msg.payload.added, msg.payload.skipped), kind: 'info' } }
     case 'now_playing':
       return {
         patch: {
@@ -80,9 +99,11 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
       const { code, requestId } = msg.payload
       // Terminal errors are followed by a close; the end screen explains them, so no toast.
       const terminal = code === 'banned' || code === 'host_replaced' || code === 'invalid_host_token' || code === 'room_full'
+      // A few errors carry a useful server message (e.g. why a playlist can't be imported).
+      const text = code === 'import_failed' && msg.payload.message ? `${errorText(code)} ${msg.payload.message}` : errorText(code)
       return {
         patch: { lastError: { code, requestId } },
-        toast: terminal ? undefined : { text: errorText(code), kind: code === 'song_unplayable' ? 'info' : 'error' },
+        toast: terminal ? undefined : { text, kind: code === 'song_unplayable' ? 'info' : 'error' },
       }
     }
     default:

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,7 +38,15 @@ type (
 		songs []room.Song
 		err   error
 	}
-	cmdStop struct{}
+	cmdStop   struct{}
+	cmdImport struct {
+		c     *Client
+		reqID string
+		title string
+		songs []room.Song
+		total int
+		err   error
+	}
 )
 
 // RoomHub is the actor that owns one room's state. Only its run goroutine touches `room`,
@@ -56,6 +66,7 @@ type RoomHub struct {
 	idleTimer     *time.Timer
 	idleC         <-chan time.Time
 
+	importing     bool
 	refilling     bool
 	refillRetryAt time.Time
 	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
@@ -153,6 +164,8 @@ func (rh *RoomHub) handle(cmd any) bool {
 		}
 	case cmdRadio:
 		rh.handleRadio(c)
+	case cmdImport:
+		rh.handleImport(c)
 	case cmdRotateToken:
 		rh.room.HostTokenHash = c.hash
 		rh.persistNow()
@@ -183,6 +196,7 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	c.publicID = room.PublicID(rh.code, c.guestID)
 
 	if isHost {
+		r.HostPublicID = c.publicID
 		if old := rh.host; old != nil {
 			rh.log.Info("host connection replaced")
 			rh.dropClient(old, errorMsg(CodeHostReplaced, "the host opened the room in another tab", ""), CloseHostReplaced, CodeHostReplaced)
@@ -196,10 +210,7 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	rh.persistNow()
 	j.reply <- nil
 
-	role := "guest"
-	if isHost {
-		role = "host"
-	}
+	role := rh.roleOf(c)
 	rh.sendTo(c, encode(TypeJoined, JoinedPayload{Role: role, PublicID: c.publicID, Code: rh.code}))
 	rh.sendTo(c, rh.queueMsg(c))
 	rh.sendTo(c, rh.nowPlayingMsg(c))
@@ -209,7 +220,62 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	} else {
 		rh.sendTo(c, encode(TypeHostStatus, HostStatusPayload{Connected: rh.hostAnnounced}))
 	}
+	rh.broadcastRoster()
 	rh.log.Info("client joined", "role", role, "publicId", c.publicID, "clients", len(rh.clients))
+}
+
+// roleOf: host connection > promoted moderator > guest.
+func (rh *RoomHub) roleOf(c *Client) string {
+	switch {
+	case c.isHost:
+		return RoleHost
+	case rh.room.IsModerator(c.publicID):
+		return RoleModerator
+	default:
+		return RoleGuest
+	}
+}
+
+// broadcastRoster sends everyone the people currently connected: one entry per person (tabs merged).
+func (rh *RoomHub) broadcastRoster() {
+	byID := map[string]*RosterUser{}
+	rank := map[string]int{RoleHost: 0, RoleModerator: 1, RoleGuest: 2}
+	for c := range rh.clients {
+		u, ok := byID[c.publicID]
+		if !ok {
+			u = &RosterUser{PublicID: c.publicID, Role: RoleGuest}
+			byID[c.publicID] = u
+		}
+		if role := rh.roleOf(c); rank[role] < rank[u.Role] {
+			u.Role = role
+		}
+		if c.nickname != "" && (u.Nickname == "" || !c.isHost) {
+			u.Nickname = c.nickname
+		}
+	}
+	users := make([]RosterUser, 0, len(byID))
+	for _, u := range byID {
+		users = append(users, *u)
+	}
+	sort.Slice(users, func(i, j int) bool {
+		if rank[users[i].Role] != rank[users[j].Role] {
+			return rank[users[i].Role] < rank[users[j].Role]
+		}
+		if a, b := strings.ToLower(users[i].Nickname), strings.ToLower(users[j].Nickname); a != b {
+			return a < b
+		}
+		return users[i].PublicID < users[j].PublicID
+	})
+	rh.broadcast(encode(TypeRoster, RosterPayload{Users: users}))
+}
+
+// sendRole tells every connection of a person their (new) role.
+func (rh *RoomHub) sendRole(publicID string) {
+	for c := range rh.clients {
+		if c.publicID == publicID {
+			rh.sendTo(c, encode(TypeRoleUpdated, RolePayload{Role: rh.roleOf(c)}))
+		}
+	}
 }
 
 // handleMessage applies one client message. It returns true if the room was closed.
@@ -217,7 +283,8 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 	r := rh.room
 	opts := rh.h.opts
 	now := opts.Now()
-	actor := room.Actor{GuestID: c.guestID, Nickname: c.nickname, IsHost: c.isHost}
+	isMod := !c.isHost && r.IsModerator(c.publicID)
+	actor := room.Actor{GuestID: c.guestID, Nickname: c.nickname, IsHost: c.isHost, IsModerator: isMod}
 	fail := func(code, msg string) { rh.sendTo(c, errorMsg(code, msg, env.RequestID)) }
 	failErr := func(err error) {
 		var re *room.RuleError
@@ -234,16 +301,15 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		}
 		return true
 	}
-	isHostMsg := false
-	switch env.Type {
-	case TypeSongError, TypeHostPopNext, TypeHostSkip, TypeHostRemoveSong, TypeHostPause, TypeHostResume,
-		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom, TypeHostMoveSong, TypeHostUnpinSong, TypeHostSongLimit,
-		TypeHostPlayback:
-		isHostMsg = true
-	}
-	if isHostMsg && !c.isHost {
-		fail(CodeNotHost, "only the host can do that")
-		return false
+	if (hostOnlyTypes[env.Type] || moderatorTypes[env.Type]) && !c.isHost {
+		switch {
+		case !isMod:
+			fail(CodeNotHost, "only the host can do that")
+			return false
+		case hostOnlyTypes[env.Type]:
+			fail(CodeNotAllowed, "only the host can do that (moderators can't)")
+			return false
+		}
 	}
 
 	var queueChanged, nowChanged bool
@@ -358,8 +424,12 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		if !decode(&p) {
 			return false
 		}
-		if p.PublicID == "" || p.PublicID == c.publicID {
+		if p.PublicID == "" || p.PublicID == c.publicID || p.PublicID == r.HostPublicID {
 			fail(CodeInvalidMessage, "invalid guest to ban")
+			return false
+		}
+		if isMod && r.IsModerator(p.PublicID) {
+			fail(CodeNotAllowed, "moderators can't ban other moderators")
 			return false
 		}
 		r.Ban(p.PublicID)
@@ -368,8 +438,72 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 				rh.dropClient(cl, errorMsg(CodeBanned, "you were removed from this room by the host", ""), CloseBanned, CodeBanned)
 			}
 		}
-		rh.log.Info("guest banned", "publicId", p.PublicID)
+		rh.log.Info("guest banned", "publicId", p.PublicID, "by", rh.roleOf(c))
+		rh.broadcastRoster()
 		queueChanged = true
+
+	case TypeHostRestart:
+		var p CurrentItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.NowPlaying == nil || !rh.isCurrent(p.CurrentItemID) {
+			rh.sendTo(c, rh.nowPlayingMsg(c))
+			return false
+		}
+		r.SetPosition(0, now, r.Paused)
+		nowChanged = true
+
+	case TypeHostClearQueue:
+		r.ClearQueue()
+		queueChanged = true
+
+	case TypeHostVideos:
+		var p VideosPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.RejectVideos == !p.Accept {
+			return false
+		}
+		r.RejectVideos = !p.Accept
+		queueChanged = true
+
+	case TypeHostSetMod:
+		var p SetModPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.SetModerator(p.PublicID, p.Moderator); err != nil {
+			failErr(err)
+			return false
+		}
+		rh.log.Info("moderator role changed", "publicId", p.PublicID, "moderator", p.Moderator)
+		rh.persistNow()
+		rh.sendRole(p.PublicID)
+		rh.broadcastRoster()
+		return false
+
+	case TypeHostImport:
+		var p ImportPayload
+		if !decode(&p) {
+			return false
+		}
+		id, ok := ParsePlaylistID(p.URL)
+		if !ok {
+			fail(CodeInvalidPlaylist, "paste a YouTube Music playlist link")
+			return false
+		}
+		if rh.importing {
+			fail(CodeImportFailed, "an import is already running")
+			return false
+		}
+		if opts.Importer == nil {
+			fail(CodeImportFailed, "playlist import isn't available")
+			return false
+		}
+		rh.startImport(c, env.RequestID, id)
+		return false
 
 	case TypeHostLockQueue:
 		var p LockPayload
@@ -452,7 +586,7 @@ func (rh *RoomHub) isCurrent(itemID string) bool {
 // maybeRefill tops the queue up to AutoplayTarget songs with autoplay radio (one fetch at a time).
 func (rh *RoomHub) maybeRefill() {
 	r := rh.room
-	if rh.h.radio == nil || rh.refilling || len(r.Queue) >= rh.h.opts.AutoplayTarget {
+	if rh.h.radio == nil || rh.refilling || r.AutoplayHold || len(r.Queue) >= rh.h.opts.AutoplayTarget {
 		return
 	}
 	seed := r.RadioSeed()
@@ -506,7 +640,7 @@ func (rh *RoomHub) queueMsg(viewer *Client) []byte {
 	for i := range rh.room.Queue {
 		q[i] = toDTO(rh.code, &rh.room.Queue[i], viewer.guestID)
 	}
-	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit})
+	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit, AcceptVideos: !rh.room.RejectVideos})
 }
 
 // advance starts the next song and resets the timeline to 0 (playing).
@@ -574,6 +708,7 @@ func (rh *RoomHub) dropClient(c *Client, finalMsg []byte, closeCode int, closeTe
 		rh.host = nil
 		rh.startGrace()
 	}
+	rh.broadcastRoster()
 	if len(rh.clients) == 0 {
 		rh.startIdle()
 	}
@@ -693,4 +828,45 @@ func (p *persister) submit(snap *room.Room) {
 func (p *persister) close() {
 	close(p.ch)
 	<-p.finished
+}
+
+// startImport fetches a playlist in the background (it can take seconds) and reports back.
+func (rh *RoomHub) startImport(c *Client, reqID, playlistID string) {
+	rh.importing = true
+	importer, ctx := rh.h.opts.Importer, rh.ctx
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		title, songs, total, err := importer.Playlist(ctx, playlistID, ImportLimit)
+		rh.post(cmdImport{c: c, reqID: reqID, title: title, songs: songs, total: total, err: err})
+	}()
+}
+
+func (rh *RoomHub) handleImport(res cmdImport) {
+	rh.importing = false
+	_, connected := rh.clients[res.c]
+	if res.err != nil {
+		rh.log.Warn("playlist import failed", "err", res.err)
+		if connected {
+			msg := "couldn't import that playlist"
+			var se interface{ PublicMessage() string }
+			if errors.As(res.err, &se) {
+				msg = se.PublicMessage()
+			}
+			rh.sendTo(res.c, errorMsg(CodeImportFailed, msg, res.reqID))
+		}
+		return
+	}
+	host := room.Actor{GuestID: res.c.guestID, Nickname: res.c.nickname, IsHost: true}
+	added, skipped := rh.room.AddImported(res.songs, host, rh.h.opts.Now(), rh.h.opts.NewID, ImportLimit)
+	skipped += max(0, res.total-len(res.songs)) // filtered by the search service (uploads, too long…)
+	rh.log.Info("playlist imported", "title", res.title, "added", added, "skipped", skipped)
+	if added > 0 {
+		rh.room.Touch(rh.h.opts.Now(), rh.h.opts.RoomTTL)
+		rh.persistNow()
+		rh.broadcastQueue()
+	}
+	if connected {
+		rh.sendTo(res.c, encode(TypeImportDone, ImportDonePayload{Title: res.title, Added: added, Skipped: skipped}))
+	}
 }

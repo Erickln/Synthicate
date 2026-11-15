@@ -48,6 +48,11 @@ export interface ClientPayloads {
   host_unpin_song: { itemId: string }
   host_set_song_limit: { limit: number }
   host_playback: { itemId: string; state: 'playing' | 'paused'; positionMs: number }
+  host_restart_song: { currentItemId: string }
+  host_clear_queue: Record<string, never>
+  host_set_moderator: { publicId: string; moderator: boolean }
+  host_set_accept_videos: { accept: boolean }
+  host_import_playlist: { url: string }
 }
 
 /** Host "songs per person" choices; 0 = unlimited (the default). */
@@ -57,12 +62,21 @@ export type ClientMessageType = keyof ClientPayloads
 
 // ---- Server -> client ----
 
-export type Role = 'host' | 'guest'
+export type Role = 'host' | 'moderator' | 'guest'
+
+export interface RosterUser {
+  publicId: string
+  nickname?: string
+  role: Role
+}
 export type RoomClosedReason = 'closed_by_host' | 'expired'
 
 export interface ServerPayloads {
   joined: { role: Role; publicId: string; code: string }
-  queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number }
+  queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number; acceptVideos: boolean }
+  roster_updated: { users: RosterUser[] }
+  role_updated: { role: Role }
+  import_done: { title: string; added: number; skipped: number }
   /** positionMs = playback position at serverTime (unix ms). */
   now_playing: { item: QueueItem | null; paused: boolean; positionMs: number; serverTime: number }
   host_status: { connected: boolean }
@@ -86,6 +100,10 @@ export type ErrorCode =
   | 'rate_limited'
   | 'internal_error'
   | 'not_host'
+  | 'not_allowed'
+  | 'videos_disabled'
+  | 'invalid_playlist'
+  | 'import_failed'
   | 'queue_locked'
   | 'cap_reached'
   | 'already_playing'

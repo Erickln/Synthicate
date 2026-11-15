@@ -38,6 +38,7 @@ const (
 	CodeItemNotFound   = "item_not_found"
 	CodeInvalidSong    = "invalid_song"
 	CodeInvalidLimit   = "invalid_message"
+	CodeVideosDisabled = "videos_disabled"
 )
 
 // RuleError is a rejected action with a client-facing code.
@@ -52,9 +53,10 @@ func ruleErr(code, msg string) error { return &RuleError{Code: code, Message: ms
 
 // Actor is whoever performs an action.
 type Actor struct {
-	GuestID  string
-	Nickname string
-	IsHost   bool
+	GuestID     string
+	Nickname    string
+	IsHost      bool
+	IsModerator bool // promoted by the host: exempt from the song limit and the lock, like the host
 }
 
 var videoIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
@@ -123,6 +125,10 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 		if err := r.checkCanRequest(a); err != nil {
 			return err
 		}
+		if err := r.checkKind(s); err != nil {
+			return err
+		}
+		r.AutoplayHold = false
 		it.IsAutoplay = false
 		it.AddedBy = &Guest{GuestID: a.GuestID, Nickname: a.Nickname}
 		it.AddedAt = now
@@ -137,6 +143,10 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 	if err := r.checkCanRequest(a); err != nil {
 		return err
 	}
+	if err := r.checkKind(s); err != nil {
+		return err
+	}
+	r.AutoplayHold = false
 	r.Queue = append(r.Queue, QueueItem{
 		ID:      newID(),
 		Song:    s,
@@ -150,8 +160,15 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 	return nil
 }
 
+func (r *Room) checkKind(s Song) error {
+	if r.RejectVideos && s.Kind == KindVideo {
+		return ruleErr(CodeVideosDisabled, "the host turned off music videos; pick the song version")
+	}
+	return nil
+}
+
 func (r *Room) checkCanRequest(a Actor) error {
-	if a.IsHost {
+	if a.IsHost || a.IsModerator {
 		return nil
 	}
 	if r.Locked {
@@ -332,6 +349,7 @@ func (r *Room) Advance(currentFailed bool) *QueueItem {
 	}
 	r.NowPlaying = nil
 	r.Paused = false
+	r.AutoplayHold = false // a new song starts: autoplay may top the queue up again
 	if len(r.Queue) > 0 {
 		r.SortQueue()
 		next := r.Queue[0]
@@ -390,7 +408,7 @@ func (r *Room) AddAutoplay(songs []Song, now time.Time, newID func() string, max
 		if added >= max {
 			break
 		}
-		if ValidateSong(s) != nil || r.indexByVideo(s.VideoID) >= 0 ||
+		if ValidateSong(s) != nil || r.checkKind(s) != nil || r.indexByVideo(s.VideoID) >= 0 ||
 			(r.NowPlaying != nil && r.NowPlaying.Song.VideoID == s.VideoID) ||
 			slices.Contains(r.RecentlyPlayed, s.VideoID) {
 			continue
@@ -409,12 +427,13 @@ func (r *Room) AddAutoplay(songs []Song, now time.Time, newID func() string, max
 	return added
 }
 
-// Ban blocks a guest by public ID, removes their pending songs and every vote they cast.
-// The currently playing song is left alone (the host can skip it).
+// Ban blocks a guest by public ID, removes their pending songs and every vote they cast, and
+// takes away any moderator role. The currently playing song is left alone (the host can skip it).
 func (r *Room) Ban(publicID string) {
 	if !slices.Contains(r.BannedGuests, publicID) {
 		r.BannedGuests = append(r.BannedGuests, publicID)
 	}
+	r.Moderators = slices.DeleteFunc(r.Moderators, func(p string) bool { return p == publicID })
 	isBanned := func(guestID string) bool { return PublicID(r.RoomCode, guestID) == publicID }
 	r.Queue = slices.DeleteFunc(r.Queue, func(it QueueItem) bool {
 		return !it.IsAutoplay && it.AddedBy != nil && isBanned(it.AddedBy.GuestID)
@@ -466,4 +485,57 @@ func (r *Room) SetPosition(ms int64, now time.Time, paused bool) {
 		ms = 0
 	}
 	r.PositionMs, r.PositionAt, r.Paused = ms, now, paused
+}
+
+// IsModerator reports whether the guest with this public ID was promoted by the host.
+func (r *Room) IsModerator(publicID string) bool {
+	return publicID != "" && slices.Contains(r.Moderators, publicID)
+}
+
+// SetModerator grants or revokes the moderator role (host action). The host can't be a moderator.
+func (r *Room) SetModerator(publicID string, on bool) error {
+	if publicID == "" || publicID == r.HostPublicID {
+		return ruleErr(CodeInvalidLimit, "invalid guest")
+	}
+	if on && !slices.Contains(r.Moderators, publicID) {
+		r.Moderators = append(r.Moderators, publicID)
+	}
+	if !on {
+		r.Moderators = slices.DeleteFunc(r.Moderators, func(p string) bool { return p == publicID })
+	}
+	return nil
+}
+
+// ClearQueue empties every upcoming song (host action). Autoplay holds until the next song starts
+// or someone requests a song; otherwise it would refill the queue right away.
+func (r *Room) ClearQueue() {
+	r.Queue = []QueueItem{}
+	r.AutoplayHold = true
+}
+
+// AddImported appends playlist tracks as requests by `a` (host), in playlist order, up to `max`.
+// Duplicates (queued or playing), invalid songs and videos while they're turned off are skipped.
+func (r *Room) AddImported(songs []Song, a Actor, now time.Time, newID func() string, max int) (added, skipped int) {
+	for _, s := range songs {
+		playing := r.NowPlaying != nil && r.NowPlaying.Song.VideoID == s.VideoID
+		if added >= max || ValidateSong(s) != nil || r.checkKind(s) != nil || r.indexByVideo(s.VideoID) >= 0 || playing {
+			skipped++
+			continue
+		}
+		r.Queue = append(r.Queue, QueueItem{
+			ID:      newID(),
+			Song:    s,
+			AddedBy: &Guest{GuestID: a.GuestID, Nickname: a.Nickname},
+			Voters:  []string{a.GuestID},
+			AddedAt: now,
+			Seq:     r.nextSeq(),
+			ByHost:  a.IsHost,
+		})
+		added++
+	}
+	if added > 0 {
+		r.AutoplayHold = false
+		r.SortQueue()
+	}
+	return added, skipped
 }

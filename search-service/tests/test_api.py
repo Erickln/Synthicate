@@ -50,6 +50,19 @@ RADIO_RESULT = {
 }
 
 
+PLAYLIST_RESULT = {
+    "title": "Party Hits",
+    "tracks": [
+        {"videoId": "p1p1p1p1p1p", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "P1", "artists": [{"name": "A"}], "duration": "3:00", "thumbnails": []},
+        {"videoId": "p2p2p2p2p2p", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "P2", "artists": [{"name": "B"}], "duration": "4:00", "thumbnails": []},
+        {"videoId": "p3p3p3p3p3p", "videoType": "MUSIC_VIDEO_TYPE_UGC", "title": "upload", "artists": [], "duration": "3:00", "thumbnails": []},
+        {"videoId": "p4p4p4p4p4p", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "gone", "artists": [], "duration": "3:00", "isAvailable": False},
+        {"videoId": "p5p5p5p5p5p", "videoType": None, "title": "unknown type", "artists": [], "duration": "3:00"},
+        {"videoId": "p6p6p6p6p6p", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "too long", "artists": [], "duration": "12:00"},
+    ],
+}
+
+
 class FakeYTMusic:
     def __init__(self, *, fail: bool = False, delay: float = 0.0, fail_videos_only: bool = False):
         self.fail = fail
@@ -69,6 +82,11 @@ class FakeYTMusic:
             raise RuntimeError("videos down")
         self._maybe_fail()
         return VIDEO_RESULTS if filter == "videos" else SEARCH_RESULTS
+
+    def get_playlist(self, playlistId, limit=100):
+        self.calls.append(("playlist", playlistId, limit))
+        self._maybe_fail()
+        return PLAYLIST_RESULT
 
     def get_watch_playlist(self, videoId=None, radio=False, limit=25):
         self.calls.append(("radio", videoId, radio, limit))
@@ -195,3 +213,23 @@ def test_radio_invalid_video_id(make_client, vid):
 def test_radio_upstream_error(make_client):
     resp = make_client(FakeYTMusic(fail=True)).get("/radio", params={"videoId": SEED})
     assert_error(resp, 502, "upstream_error")
+
+
+def test_playlist_filters_and_labels(make_client):
+    fake = FakeYTMusic()
+    resp = make_client(fake).get("/playlist", params={"id": "VLPL1234567890abc"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["title"] == "Party Hits" and body["total"] == 6
+    assert [(s["videoId"], s["kind"]) for s in body["songs"]] == [("p1p1p1p1p1p", "song"), ("p2p2p2p2p2p", "video")]
+    assert fake.calls == [("playlist", "PL1234567890abc", 200)]  # VL prefix stripped
+
+
+@pytest.mark.parametrize("pid", ["", "short", "has spaces in it!", "x" * 81])
+def test_playlist_invalid_id(make_client, pid):
+    assert_error(make_client(FakeYTMusic()).get("/playlist", params={"id": pid}), 400, "invalid_playlist")
+
+
+def test_playlist_unavailable(make_client):
+    resp = make_client(FakeYTMusic(fail=True)).get("/playlist", params={"id": "PL1234567890abc"})
+    assert_error(resp, 404, "playlist_unavailable")

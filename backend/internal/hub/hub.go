@@ -28,6 +28,14 @@ type Catalog interface {
 	Lookup(videoID string) (room.Song, bool)
 }
 
+// Importer reads a public YouTube Music playlist (implemented by search.Client).
+type Importer interface {
+	Playlist(ctx context.Context, playlistID string, limit int) (title string, songs []room.Song, total int, err error)
+}
+
+// ImportLimit caps how many tracks one playlist import adds.
+const ImportLimit = 200
+
 // RadioLimit is how many related tracks to request per refill (many get de-duplicated away).
 const RadioLimit = 25
 
@@ -45,6 +53,7 @@ type Options struct {
 	MaxClients     int
 	AutoplayTarget int      // keep about this many songs queued: autoplay radio tops the queue up to it
 	Catalog        Catalog  // if set, add_song only accepts songs the server got from YouTube Music
+	Importer       Importer // reads public YouTube Music playlists for host imports
 	AllowedOrigins []string // empty: Origin host must equal the request Host
 	Logger         *slog.Logger
 	Now            func() time.Time

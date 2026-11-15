@@ -17,6 +17,8 @@ export interface HostPlayerHandle {
 const SOUND_CHECK_MS = 2500
 /** Host timeline heartbeat (audible tabs aren't throttled, per the Phase 0 findings). */
 const HEARTBEAT_MS = 5000
+/** The host seeks to a server-commanded position (e.g. a restart) when it's further off than this. */
+const FOLLOW_TOLERANCE_MS = 2000
 
 interface Props {
   ref?: Ref<HostPlayerHandle>
@@ -125,6 +127,21 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
       scheduleSoundCheck()
     }
   }, [player, nowPlaying, applyVolume, scheduleSoundCheck])
+
+  // Follow the server's timeline when it was changed by someone else (a moderator paused/resumed,
+  // anyone restarted the song). The host's own reports already match, so this doesn't loop.
+  useEffect(() => {
+    const p = playerRef.current
+    if (!p || !nowPlaying || loadedRef.current !== nowPlaying.id) return
+    const state = lastStateRef.current
+    const tl = { positionMs: timeline.positionMs, receivedAt: timeline.receivedAt, paused: timeline.paused }
+    if (tl.paused && (state === PlayerState.Playing || state === PlayerState.Buffering)) p.pause()
+    if (!tl.paused && (state === PlayerState.Paused || state === PlayerState.Cued)) p.play()
+    if (state === PlayerState.Playing || state === PlayerState.Paused) {
+      const expected = expectedPositionMs(tl)
+      if (Math.abs(expected - p.currentTime() * 1000) > FOLLOW_TOLERANCE_MS) p.seek(expected / 1000)
+    }
+  }, [timeline.positionMs, timeline.receivedAt, timeline.paused, nowPlaying])
 
   // Local volume (never sent anywhere). While sound is blocked we stay muted until the click.
   useEffect(() => {

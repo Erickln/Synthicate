@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { Banners, GuestHeader, NicknamePrompt, NowPlayingCard } from '../components/guest/GuestChrome'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
+import { ModeratorPanel } from '../components/guest/ModeratorPanel'
+import { PeopleList } from '../components/PeopleList'
 import { QueueList } from '../components/guest/QueueList'
 import { SearchBar, SearchResults } from '../components/guest/SearchPanel'
 import { VolumeControl } from '../components/media'
@@ -76,7 +78,9 @@ function GuestRoom({
 }) {
   // Changing the nickname reconnects (it's part of join_room) and applies to future songs.
   const send = useRoomConnection(code, { nickname })
-  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, hostConnected, synced, end, lastError } = useRoomStore()
+  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
+    useRoomStore()
+  const isMod = role === 'moderator'
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Record<string, Pending>>({})
@@ -84,7 +88,7 @@ function GuestRoom({
   const [volume, setVolume] = useLocalVolume()
   const search = useSongSearch(query)
   const mine = myPendingCount(queue)
-  const atLimit = songLimit > 0 && mine >= songLimit
+  const atLimit = !isMod && songLimit > 0 && mine >= songLimit
   const searching = query.trim().length > 0
   const online = status === 'open'
 
@@ -107,6 +111,15 @@ function GuestRoom({
   }
   const add = (song: Song) => track(song.videoId, send('add_song', { song }))
   const toggleVote = (item: QueueItem) => track(item.id, send('toggle_vote', { itemId: item.id }))
+  // Moderators can't ban the host or other moderators (the server enforces it too).
+  const protectedIds = new Set(roster.filter((u) => u.role !== 'guest').map((u) => u.publicId))
+  const modActions = {
+    moveTop: (item: QueueItem) => send('host_move_song', { itemId: item.id, toIndex: 0 }),
+    unpin: (item: QueueItem) => send('host_unpin_song', { itemId: item.id }),
+    remove: (item: QueueItem) => send('host_remove_song', { itemId: item.id }),
+    ban: (item: QueueItem) => item.addedBy && send('host_ban_guest', { publicId: item.addedBy.publicId }),
+    protectedIds,
+  }
   const toggleListening = () => {
     setListening((on) => {
       setListenPref(!on)
@@ -137,6 +150,8 @@ function GuestRoom({
             </div>
           </section>
 
+          {isMod && <ModeratorPanel send={send} nowPlaying={nowPlaying} paused={paused} locked={locked} songLimit={songLimit} />}
+
           <div className="sticky top-[4.25rem] z-10 -mx-4 bg-bg/90 px-4 py-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0">
             <SearchBar value={query} onChange={setQuery} />
           </div>
@@ -147,9 +162,10 @@ function GuestRoom({
             search={search}
             queue={queue}
             nowPlaying={nowPlaying}
-            locked={locked}
+            locked={locked && !isMod}
             pending={mine}
-            songLimit={songLimit}
+            songLimit={isMod ? 0 : songLimit}
+            acceptVideos={acceptVideos}
             isPending={isPending}
             onAdd={add}
             onToggleVote={toggleVote}
@@ -157,7 +173,10 @@ function GuestRoom({
         </div>
 
         <div className={`min-w-0 ${searching ? 'hidden lg:block' : ''}`}>
-          <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} />
+          <div className="flex flex-col gap-4">
+            <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
+            <PeopleList users={roster} myPublicId={publicId} canManage={false} collapsible />
+          </div>
         </div>
       </main>
 

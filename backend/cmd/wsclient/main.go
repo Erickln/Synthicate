@@ -17,7 +17,12 @@
 //	ban <publicId>      (host)
 //	move <n> <to>       (host) pin queue item n at position <to> (1-based)
 //	unpin <n>           (host) return item n to vote order
-//	limit <n>           (host) songs per person: 0 (unlimited), 1, 2, 3, 5, 10
+//	limit <n>           (host/mod) songs per person: 0 (unlimited), 1, 2, 3, 5, 10
+//	restart             (host/mod) restart the current song
+//	clear               (host) clear the queue
+//	mod <publicId> | unmod <publicId>   (host) grant/revoke moderator
+//	videos on|off       (host) accept music videos
+//	import <url>        (host) import a YouTube Music playlist
 //	{...}               any raw JSON envelope
 package main
 
@@ -199,6 +204,16 @@ func runCommand(line string, send func(string, any), st *state, restBase string)
 		send(hub.TypeHostCloseRoom, struct{}{})
 	case "ban":
 		send(hub.TypeHostBanGuest, hub.BanPayload{PublicID: rest})
+	case "restart":
+		send(hub.TypeHostRestart, hub.CurrentItemPayload{CurrentItemID: st.nowID()})
+	case "clear":
+		send(hub.TypeHostClearQueue, struct{}{})
+	case "mod", "unmod":
+		send(hub.TypeHostSetMod, hub.SetModPayload{PublicID: rest, Moderator: cmd == "mod"})
+	case "videos":
+		send(hub.TypeHostVideos, hub.VideosPayload{Accept: rest != "off"})
+	case "import":
+		send(hub.TypeHostImport, hub.ImportPayload{URL: rest})
 	case "move":
 		f := strings.Fields(rest)
 		if len(f) != 2 {
@@ -310,6 +325,9 @@ func printMsg(label string, data []byte, st *state, summarize bool) {
 		if p.SongLimit > 0 {
 			lock += fmt.Sprintf(" [limit %d/person]", p.SongLimit)
 		}
+		if !p.AcceptVideos {
+			lock += " [no videos]"
+		}
 		if len(p.Queue) == 0 {
 			out("queue: (empty)%s", lock)
 			return
@@ -338,6 +356,22 @@ func printMsg(label string, data []byte, st *state, summarize bool) {
 		var p hub.HostStatusPayload
 		_ = json.Unmarshal(env.Payload, &p)
 		out("host connected: %v", p.Connected)
+	case hub.TypeRoster:
+		var p hub.RosterPayload
+		_ = json.Unmarshal(env.Payload, &p)
+		names := make([]string, len(p.Users))
+		for i, u := range p.Users {
+			names[i] = fmt.Sprintf("%s(%s,%s)", u.Nickname, u.Role, u.PublicID)
+		}
+		out("people: %s", strings.Join(names, " "))
+	case hub.TypeRoleUpdated:
+		var p hub.RolePayload
+		_ = json.Unmarshal(env.Payload, &p)
+		out("ROLE %s", p.Role)
+	case hub.TypeImportDone:
+		var p hub.ImportDonePayload
+		_ = json.Unmarshal(env.Payload, &p)
+		out("IMPORTED %q: added %d, skipped %d", p.Title, p.Added, p.Skipped)
 	case hub.TypeRoomClosed:
 		var p hub.RoomClosedPayload
 		_ = json.Unmarshal(env.Payload, &p)

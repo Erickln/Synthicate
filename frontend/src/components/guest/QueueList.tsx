@@ -25,16 +25,27 @@ export function HostBadges({ item }: { item: QueueItem }) {
   )
 }
 
+export interface ModActions {
+  moveTop: (item: QueueItem) => void
+  unpin: (item: QueueItem) => void
+  remove: (item: QueueItem) => void
+  ban: (item: QueueItem) => void
+  /** Public IDs moderators can't ban (the host and other moderators). */
+  protectedIds: Set<string>
+}
+
 export function QueueList({
   queue,
   synced,
   isPending,
   onToggleVote,
+  mod,
 }: {
   queue: QueueItem[]
   synced: boolean
   isPending: (key: string) => boolean
   onToggleVote: (item: QueueItem) => void
+  mod?: ModActions
 }) {
   return (
     <section className="flex flex-col gap-2" data-testid="guest-queue">
@@ -75,6 +86,21 @@ export function QueueList({
                 )}
               </p>
               <HostBadges item={item} />
+              {mod && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="mod-row-actions">
+                  <RowButton onClick={() => (item.pinned ? mod.unpin(item) : mod.moveTop(item))} testid={item.pinned ? 'mod-unpin' : 'mod-move-top'}>
+                    {item.pinned ? t.host.controls.unpin : t.guest.moveTop}
+                  </RowButton>
+                  <RowButton onClick={() => mod.remove(item)} testid="mod-remove">
+                    {t.host.controls.remove}
+                  </RowButton>
+                  {item.addedBy && !mod.protectedIds.has(item.addedBy.publicId) && (
+                    <RowButton onClick={() => mod.ban(item)} testid="mod-ban">
+                      {t.host.controls.ban}
+                    </RowButton>
+                  )}
+                </div>
+              )}
             </div>
             <button
               onClick={() => onToggleVote(item)}
@@ -93,5 +119,13 @@ export function QueueList({
         ))}
       </ol>
     </section>
+  )
+}
+
+function RowButton({ onClick, testid, children }: { onClick: () => void; testid: string; children: React.ReactNode }) {
+  return (
+    <button onClick={onClick} className="rounded-lg bg-surface-2 px-2.5 py-1 text-xs font-semibold text-muted hover:bg-line hover:text-ink" data-testid={testid}>
+      {children}
+    </button>
   )
 }

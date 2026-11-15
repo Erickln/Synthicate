@@ -145,11 +145,12 @@ type inMsg struct {
 }
 
 type wsc struct {
-	t        *testing.T
-	name     string
-	conn     *websocket.Conn
-	msgs     chan inMsg // messages and, last, the close event, in arrival order
-	publicID string
+	t         *testing.T
+	name      string
+	conn      *websocket.Conn
+	msgs      chan inMsg // messages and, last, the close event, in arrival order
+	publicID  string
+	joinedRaw []byte
 }
 
 func (e *env) wsURL() string {
@@ -192,8 +193,9 @@ func (e *env) join(name, token string) *wsc {
 	c := e.dialRaw(name)
 	c.send(TypeJoinRoom, JoinPayload{GuestID: "guest-" + name + "-0000", Nickname: name, HostToken: token}, "")
 	var j JoinedPayload
-	c.expectPayload(TypeJoined, &j)
+	m := c.expectPayload(TypeJoined, &j)
 	c.publicID = j.PublicID
+	c.joinedRaw = m.Payload
 	return c
 }
 
@@ -1112,4 +1114,216 @@ func TestPlaybackTimeline(t *testing.T) {
 	g.expectNo(TypeNowPlaying, 150*time.Millisecond)
 	g.send(TypeHostPlayback, PlaybackPayload{ItemID: id, State: "paused"}, "")
 	g.expectError(CodeNotHost)
+}
+
+// ---- Phase 9: roles, permissions, roster, restart, clear, videos, import ----
+
+func (e *env) promote(h *wsc, target *wsc) {
+	e.t.Helper()
+	h.send(TypeHostSetMod, SetModPayload{PublicID: target.publicID, Moderator: true}, "")
+	var rp RolePayload
+	target.expectPayload(TypeRoleUpdated, &rp)
+	if rp.Role != RoleModerator {
+		e.t.Fatalf("role = %q", rp.Role)
+	}
+}
+
+func TestPermissionMatrix(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	mod := e.join("mod", "")
+	g := e.join("guest", "")
+	e.promote(h, mod)
+
+	hostOnly := map[string]any{
+		TypeHostCloseRoom: struct{}{}, TypeHostSetMod: SetModPayload{PublicID: g.publicID, Moderator: true},
+		TypeHostClearQueue: struct{}{}, TypeHostVideos: VideosPayload{Accept: false}, TypeHostImport: ImportPayload{URL: "PL1234567890abc"},
+		TypeHostPopNext: CurrentItemPayload{}, TypeSongError: SongErrorPayload{}, TypeHostPlayback: PlaybackPayload{},
+	}
+	for typ, payload := range hostOnly {
+		mod.send(typ, payload, "m-"+typ)
+		if p := mod.expectError(CodeNotAllowed); p.RequestID != "m-"+typ {
+			t.Errorf("%s: requestId %q", typ, p.RequestID)
+		}
+		g.send(typ, payload, "")
+		g.expectError(CodeNotHost)
+	}
+	// Moderator-allowed actions go through (no permission error).
+	mod.send(TypeHostLockQueue, LockPayload{Locked: true}, "")
+	g.expectQueue("locked by moderator", func(q QueueUpdatedPayload) bool { return q.Locked })
+	mod.send(TypeHostSongLimit, SongLimitPayload{Limit: 2}, "")
+	g.expectQueue("limit by moderator", func(q QueueUpdatedPayload) bool { return q.SongLimit == 2 })
+	g.send(TypeHostLockQueue, LockPayload{Locked: false}, "")
+	g.expectError(CodeNotHost)
+	// Moderators are exempt from the lock, like the host.
+	mod.send(TypeAddSong, AddSongPayload{Song: song("modsong")}, "")
+	g.expectQueue("mod added while locked", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 && !q.Queue[0].ByHost })
+}
+
+func TestRosterAndRoleUpdates(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a := e.join("ann", "")
+	var roster RosterPayload
+	a.expectPayload(TypeRoster, &roster) // her own join
+	tab2 := e.dialRaw("ann2")            // same person, second tab
+	tab2.send(TypeJoinRoom, JoinPayload{GuestID: "guest-ann-0000", Nickname: "ann"}, "")
+	tab2.expect(TypeJoined)
+	m := h.expectMatch(TypeRoster, "host + ann (merged tabs)", func(m inMsg) bool {
+		var p RosterPayload
+		_ = json.Unmarshal(m.Payload, &p)
+		return len(p.Users) == 2
+	})
+	_ = json.Unmarshal(m.Payload, &roster)
+	if roster.Users[0].Role != RoleHost || roster.Users[1].Nickname != "ann" || roster.Users[1].Role != RoleGuest {
+		t.Fatalf("roster = %+v", roster.Users)
+	}
+	if strings.Contains(string(m.raw), "guest-ann") {
+		t.Fatal("roster leaks raw guest IDs")
+	}
+
+	// Promotion reaches both of ann's tabs and the roster.
+	h.send(TypeHostSetMod, SetModPayload{PublicID: a.publicID, Moderator: true}, "")
+	for _, c := range []*wsc{a, tab2} {
+		var rp RolePayload
+		c.expectPayload(TypeRoleUpdated, &rp)
+		if rp.Role != RoleModerator {
+			t.Fatalf("%s role = %q", c.name, rp.Role)
+		}
+	}
+	h.expectMatch(TypeRoster, "ann is mod", func(m inMsg) bool { return strings.Contains(string(m.Payload), `"role":"moderator"`) })
+	// A reconnect keeps the role (it belongs to the person, not the connection).
+	_ = tab2.conn.Close()
+	again := e.join("ann", "")
+	var jp JoinedPayload
+	_ = json.Unmarshal(again.joinedRaw, &jp)
+	if jp.Role != RoleModerator {
+		t.Fatalf("rejoin role = %q", jp.Role)
+	}
+	// Revoke.
+	h.send(TypeHostSetMod, SetModPayload{PublicID: a.publicID, Moderator: false}, "")
+	var rp RolePayload
+	a.expectPayload(TypeRoleUpdated, &rp)
+	if rp.Role != RoleGuest {
+		t.Fatalf("revoked role = %q", rp.Role)
+	}
+	h.send(TypeHostSetMod, SetModPayload{PublicID: h.publicID, Moderator: true}, "")
+	h.expectError(CodeInvalidMessage) // the host can't be a moderator
+}
+
+func TestModeratorBanGuard(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	m1, m2, g := e.join("m1", ""), e.join("m2", ""), e.join("g", "")
+	e.promote(h, m1)
+	e.promote(h, m2)
+	m1.send(TypeHostBanGuest, BanPayload{PublicID: m2.publicID}, "")
+	m1.expectError(CodeNotAllowed)
+	m1.send(TypeHostBanGuest, BanPayload{PublicID: h.publicID}, "")
+	m1.expectError(CodeInvalidMessage)
+	m1.send(TypeHostBanGuest, BanPayload{PublicID: g.publicID}, "")
+	g.expectError(CodeBanned)
+	// The host can ban a moderator, which also removes the role.
+	h.send(TypeHostBanGuest, BanPayload{PublicID: m2.publicID}, "")
+	m2.expectError(CodeBanned)
+	eventually(t, "m2 demoted", func() bool { s := e.store.snapshot(testCode); return s != nil && !s.IsModerator(m2.publicID) })
+}
+
+func TestRestartClearAndVideos(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.RefillBackoff = time.Millisecond })
+	e.radio.songs = radioSongs("r", 15)
+	h := e.host()
+	mod := e.join("mod", "")
+	e.promote(h, mod)
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("buffer", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 10 })
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := mod.expectNowPlaying("s1 playing", func(p NowPlayingPayload) bool { return p.Item != nil })
+	h.send(TypeHostPlayback, PlaybackPayload{ItemID: np.Item.ID, State: "playing", PositionMs: 90000}, "")
+	mod.expectNowPlaying("at 90s", func(p NowPlayingPayload) bool { return p.PositionMs >= 90000 })
+
+	// Restart (moderator allowed): back to 0 for everyone.
+	mod.send(TypeHostRestart, CurrentItemPayload{CurrentItemID: np.Item.ID}, "")
+	h.expectNowPlaying("restarted", func(p NowPlayingPayload) bool { return p.PositionMs < 1000 && p.Item != nil && p.Item.ID == np.Item.ID })
+
+	// Clear queue (host only): empty, and autoplay holds until the next song.
+	h.send(TypeHostClearQueue, struct{}{}, "")
+	h.expectQueue("cleared", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+	h.expectNo(TypeQueueUpdated, 200*time.Millisecond)
+	h.send(TypeHostSkip, CurrentItemPayload{CurrentItemID: np.Item.ID}, "")
+	h.expectQueue("autoplay back after the next song", func(q QueueUpdatedPayload) bool { return len(q.Queue) > 0 })
+
+	// Videos off (host only).
+	h.send(TypeHostVideos, VideosPayload{Accept: false}, "")
+	mod.expectQueue("videos off", func(q QueueUpdatedPayload) bool { return !q.AcceptVideos })
+	v := song("vid")
+	v.Kind = room.KindVideo
+	mod.send(TypeAddSong, AddSongPayload{Song: v}, "v1")
+	if p := mod.expectError(room.CodeVideosDisabled); p.RequestID != "v1" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+}
+
+type fakeImporter struct {
+	title string
+	songs []room.Song
+	total int
+	err   error
+}
+
+func (f fakeImporter) Playlist(context.Context, string, int) (string, []room.Song, int, error) {
+	return f.title, f.songs, f.total, f.err
+}
+
+type publicErr struct{ msg string }
+
+func (p publicErr) Error() string         { return p.msg }
+func (p publicErr) PublicMessage() string { return p.msg }
+
+func TestImportPlaylist(t *testing.T) {
+	songs := radioSongs("p", 5)
+	e := newEnv(t, func(o *Options) { o.Importer = fakeImporter{title: "Party Hits", songs: songs, total: 8} })
+	h := e.host()
+	g := e.join("g", "")
+	h.send(TypeHostImport, ImportPayload{URL: "https://music.youtube.com/playlist?list=PL1234567890abcdef"}, "")
+	var done ImportDonePayload
+	h.expectPayload(TypeImportDone, &done)
+	if done.Title != "Party Hits" || done.Added != 5 || done.Skipped != 3 {
+		t.Fatalf("import summary = %+v", done)
+	}
+	q := g.expectQueue("imported", func(q QueueUpdatedPayload) bool { return len(q.Queue) >= 5 })
+	if !q.Queue[0].ByHost || q.Queue[0].Song.Title != "Song p00" {
+		t.Fatalf("imported order / host pick: %+v", q.Queue[0])
+	}
+	h.send(TypeHostImport, ImportPayload{URL: "https://example.com/nope"}, "bad")
+	if p := h.expectError(CodeInvalidPlaylist); p.RequestID != "bad" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+
+	e2 := newEnv(t, func(o *Options) { o.Importer = fakeImporter{err: publicErr{"Playlist not found or not public"}} })
+	h2 := e2.host()
+	h2.send(TypeHostImport, ImportPayload{URL: "PL1234567890abcdef"}, "")
+	if p := h2.expectError(CodeImportFailed); !strings.Contains(p.Message, "not public") {
+		t.Fatalf("import error = %+v", p)
+	}
+}
+
+func TestParsePlaylistID(t *testing.T) {
+	good := map[string]string{
+		"https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i": "PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
+		"https://www.youtube.com/watch?v=abc&list=PLabcdefghij":                      "PLabcdefghij",
+		"https://music.youtube.com/browse/VLPLabcdefghij":                            "PLabcdefghij",
+		"  PLabcdefghij  ": "PLabcdefghij",
+		"VLPLabcdefghij":   "PLabcdefghij",
+	}
+	for in, want := range good {
+		if got, ok := ParsePlaylistID(in); !ok || got != want {
+			t.Errorf("ParsePlaylistID(%q) = %q %v, want %q", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "short", "https://evil.example.com/playlist?list=PLabcdefghij", "https://music.youtube.com/watch?v=abc", "has spaces here!"} {
+		if _, ok := ParsePlaylistID(bad); ok {
+			t.Errorf("ParsePlaylistID(%q) accepted", bad)
+		}
+	}
 }

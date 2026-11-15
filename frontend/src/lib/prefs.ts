@@ -39,5 +39,6 @@ export function parseVolume(raw: string | null): VolumeState {
 export const getVolume = (): VolumeState => parseVolume(read('dj.volume'))
 export const setVolumePref = (v: VolumeState): void => write('dj.volume', JSON.stringify(v))
 
-export const getShowQr = (): boolean => read('dj.showQr') !== '0'
+/** The QR code is hidden until the host shows it. */
+export const getShowQr = (): boolean => read('dj.showQr') === '1'
 export const setShowQr = (on: boolean): void => write('dj.showQr', on ? '1' : '0')

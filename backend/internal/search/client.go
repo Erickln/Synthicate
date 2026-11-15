@@ -27,6 +27,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
+// PublicMessage is safe to show to users.
+func (e *Error) PublicMessage() string { return e.Message }
+
 var (
 	ErrEmptyQuery   = &Error{http.StatusBadRequest, "empty_query", "query must not be empty"}
 	ErrQueryTooLong = &Error{http.StatusBadRequest, "query_too_long", fmt.Sprintf("query must be at most %d characters", MaxQueryLength)}
@@ -150,4 +153,53 @@ func isTimeout(err error) bool {
 	}
 	var te interface{ Timeout() bool }
 	return errors.As(err, &te) && te.Timeout()
+}
+
+type playlistBody struct {
+	Title string      `json:"title"`
+	Songs []room.Song `json:"songs"`
+	Total int         `json:"total"`
+}
+
+// Playlist reads a public YouTube Music playlist (songs + official videos, same filtering as
+// search) and records its tracks in the catalog. Implements hub.Importer.
+func (c *Client) Playlist(ctx context.Context, playlistID string, limit int) (string, []room.Song, int, error) {
+	q := url.Values{"id": {playlistID}, "limit": {strconv.Itoa(limit)}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/playlist?"+q.Encode(), nil)
+	if err != nil {
+		return "", nil, 0, fmt.Errorf("build request: %w", err)
+	}
+	// Big playlists take longer than a search: allow up to 30 s regardless of the client timeout.
+	hc := &http.Client{Timeout: max(c.http.Timeout, 30*time.Second)}
+	resp, err := hc.Do(req)
+	if err != nil {
+		if isTimeout(err) {
+			return "", nil, 0, ErrTimeout
+		}
+		return "", nil, 0, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", nil, 0, ErrUnavailable
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var p playlistBody
+		if err := json.Unmarshal(body, &p); err != nil {
+			return "", nil, 0, ErrUnavailable
+		}
+		c.catalog.Record(p.Songs)
+		return p.Title, p.Songs, p.Total, nil
+	case http.StatusBadRequest, http.StatusNotFound:
+		var ue upstreamError
+		if json.Unmarshal(body, &ue) == nil && ue.Error.Code != "" {
+			return "", nil, 0, &Error{resp.StatusCode, ue.Error.Code, ue.Error.Message}
+		}
+		return "", nil, 0, &Error{resp.StatusCode, "playlist_unavailable", "playlist not found"}
+	case http.StatusGatewayTimeout:
+		return "", nil, 0, ErrTimeout
+	default:
+		return "", nil, 0, ErrUnavailable
+	}
 }

@@ -219,3 +219,30 @@ func TestCatalogExpiryAndCap(t *testing.T) {
 		t.Error("expired entry still found")
 	}
 }
+
+func TestPlaylistClient(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") == "PLmissing00" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"playlist_unavailable","message":"Playlist not found or not public"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"title":"Party Hits","total":3,"songs":[{"videoId":"p1p1p1p1p1p","title":"P1","artist":"A","thumbnail":"","durationSeconds":200,"kind":"song"}]}`))
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	title, songs, total, err := c.Playlist(context.Background(), "PLparty0000", 200)
+	if err != nil || title != "Party Hits" || total != 3 || len(songs) != 1 || songs[0].Kind != "song" {
+		t.Fatalf("playlist = %q %v %d %v", title, songs, total, err)
+	}
+	if _, ok := c.Lookup("p1p1p1p1p1p"); !ok {
+		t.Fatal("imported tracks must be recorded in the catalog")
+	}
+	if got := f.last.Load().(string); got != "/playlist?id=PLparty0000&limit=200" {
+		t.Errorf("upstream got %q", got)
+	}
+	_, _, _, err = c.Playlist(context.Background(), "PLmissing00", 200)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "playlist_unavailable" || se.PublicMessage() == "" {
+		t.Fatalf("missing playlist err = %v", err)
+	}
+}

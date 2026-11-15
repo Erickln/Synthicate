@@ -51,7 +51,11 @@ type Room struct {
 	Locked            bool           `bson:"locked"`
 	Paused            bool           `bson:"paused"`
 	NextSeq           int64          `bson:"nextSeq"`
-	SongLimit         int            `bson:"songLimit"` // max waiting songs per guest; 0 = unlimited (host exempt)
+	SongLimit         int            `bson:"songLimit"`    // max waiting songs per guest; 0 = unlimited (host exempt)
+	Moderators        []string       `bson:"moderators"`   // public IDs the host promoted (this party only)
+	HostPublicID      string         `bson:"hostPublicId"` // the host's public ID (moderators can't ban it)
+	RejectVideos      bool           `bson:"rejectVideos"` // host turned "Accept Music Videos" off
+	AutoplayHold      bool           `bson:"autoplayHold"` // queue was cleared: no autoplay until the next song or request
 	// Playback timeline of NowPlaying, reported by the host: the position at PositionAt.
 	PositionMs int64     `bson:"positionMs"`
 	PositionAt time.Time `bson:"positionAt"`
@@ -73,6 +77,7 @@ func (r *Room) Clone() *Room {
 	}
 	c.RecentlyPlayed = append([]string{}, r.RecentlyPlayed...)
 	c.BannedGuests = append([]string{}, r.BannedGuests...)
+	c.Moderators = append([]string{}, r.Moderators...)
 	c.PlayedCounts = make(map[string]int, len(r.PlayedCounts))
 	for k, v := range r.PlayedCounts {
 		c.PlayedCounts[k] = v

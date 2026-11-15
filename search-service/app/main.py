@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from ytmusicapi import YTMusic
 
 from app.config import Settings, get_settings
-from app.models import ErrorBody, HealthBody, Song
+from app.models import ErrorBody, HealthBody, PlaylistBody, Song
 from app.ytm import normalize
 
 logger = logging.getLogger("search-service")
@@ -88,12 +88,13 @@ YTMDep = Annotated[YTMusic, Depends(get_ytm)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
-async def call_upstream(fn: Callable[[], T], settings: Settings, what: str) -> T:
+async def call_upstream(fn: Callable[[], T], settings: Settings, what: str, timeout: float | None = None) -> T:
     """Run a blocking ytmusicapi call in a thread with a timeout; map failures to ApiError."""
+    limit = timeout or settings.search_timeout_seconds
     try:
-        return await asyncio.wait_for(asyncio.to_thread(fn), timeout=settings.search_timeout_seconds)
+        return await asyncio.wait_for(asyncio.to_thread(fn), timeout=limit)
     except TimeoutError:
-        logger.warning("%s timed out after %.1fs", what, settings.search_timeout_seconds)
+        logger.warning("%s timed out after %.1fs", what, limit)
         raise ApiError(504, "upstream_timeout", "YouTube Music did not respond in time") from None
     except Exception as exc:  # ytmusicapi raises assorted exception types
         logger.exception("%s failed", what)
@@ -158,3 +159,37 @@ async def radio(
     )
     tracks = raw.get("tracks", []) if isinstance(raw, dict) else []
     return normalize(tracks, max_seconds=settings.max_duration_seconds, limit=n, exclude={vid})
+
+
+PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,80}$")
+MAX_PLAYLIST = 500
+
+
+@app.get("/playlist", response_model=PlaylistBody, responses={**ERROR_RESPONSES, 404: {"model": ErrorBody}})
+async def playlist(
+    ytm: YTMDep,
+    settings: SettingsDep,
+    playlist_id: Annotated[str, Query(alias="id")] = "",
+    limit: Annotated[int, Query(ge=1, le=MAX_PLAYLIST)] = 200,
+) -> PlaylistBody:
+    """A public YouTube Music playlist's songs and official videos (same filtering as search)."""
+    pid = playlist_id.strip()
+    if pid.startswith("VL"):  # music.youtube.com/browse/VL<id>
+        pid = pid[2:]
+    if not PLAYLIST_ID_RE.match(pid):
+        raise ApiError(400, "invalid_playlist", "query parameter 'id' must be a YouTube Music playlist ID")
+    try:
+        raw = await call_upstream(
+            lambda: ytm.get_playlist(pid, limit=limit), settings, "playlist", timeout=settings.search_timeout_seconds * 2
+        )
+    except ApiError as err:
+        if err.code == "upstream_error":
+            raise ApiError(
+                404,
+                "playlist_unavailable",
+                "Playlist not found or not public (auto-generated mixes need a signed-in account)",
+            ) from err
+        raise
+    tracks = [t for t in (raw.get("tracks") or []) if isinstance(t, dict) and t.get("isAvailable", True) is not False]
+    songs = normalize(tracks, max_seconds=settings.max_duration_seconds, limit=limit)
+    return PlaylistBody(title=str(raw.get("title") or "Playlist"), songs=songs, total=len(raw.get("tracks") or []))

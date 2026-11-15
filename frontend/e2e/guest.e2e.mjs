@@ -167,6 +167,40 @@ try {
   await bob.waitForSelector('[data-testid=guest-page]')
   check(optedOut && (await bob.locator('[data-testid=listen-player]').count()) === 0 && (await bob.textContent('[data-testid=listen-toggle]')).includes('Listen on this device'), 'opt-out removes the player and is remembered on this device')
 
+  // 8b. People list (everyone sees it) + a phone guest promoted to moderator
+  check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-list]', 'data-count')) >= 3, 5000), 'guests see the people list', `${await bob.getAttribute('[data-testid=people-list]', 'data-count')} people`)
+  check((await bob.locator('[data-testid=set-mod]').count()) === 0, 'only the host gets promote buttons')
+  const annRow = host.locator('[data-testid=person]').filter({ hasText: 'ann' })
+  await annRow.locator('[data-testid=set-mod]').click()
+  check(await waitFor(async () => (await ann.locator('[data-testid=moderator-panel]').count()) === 1, 5000), 'promoted guest sees the moderator controls')
+  const hostOnlyControls = ['ctl-end', 'ctl-clear', 'ctl-qr', 'ctl-copy-url', 'ctl-accept-videos', 'import-url', 'set-mod']
+  const leakedControls = []
+  for (const id of hostOnlyControls) if ((await ann.locator(`[data-testid=${id}]`).count()) > 0) leakedControls.push(id)
+  check(leakedControls.length === 0, 'moderator has no host-only controls (end, clear, QR, copy link, videos, import, promote)', leakedControls.join(','))
+  await ann.click('[data-testid=mod-pause]')
+  check(await waitFor(async () => (await host.evaluate(() => window.__djHost?.lastState())) === 2 && (await listenStatus(ann)) === 'paused', 8000), 'moderator pause: host player and guest players pause')
+  await ann.click('[data-testid=mod-pause]')
+  check(await waitFor(async () => (await host.evaluate(() => window.__djHost?.lastState())) === 1, 8000), 'moderator resume: playback continues')
+  await waitFor(async () => (await hostTime(host)) > 6, 15000)
+  await ann.click('[data-testid=mod-restart]')
+  const restarted = await waitFor(async () => { const t = await hostTime(host); return t >= 0 && t < 4 }, 8000)
+  const annBack = await waitFor(async () => { const t = await guestTime(ann); return t >= 0 && t < 6 }, 8000)
+  check(restarted && annBack, 'moderator restart: the song starts over for the host and guests')
+  const target = await ann.locator('[data-testid=guest-queue-item]').nth(2).getAttribute('data-title')
+  await ann.locator('[data-testid=guest-queue-item]').nth(2).locator('[data-testid=mod-move-top]').click()
+  check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').first().getAttribute('data-title')) === target, 5000), 'moderator moves a song to the top (pinned)', target ?? '')
+  await annRow.locator('[data-testid=set-mod]').click()
+  check(await waitFor(async () => (await ann.locator('[data-testid=moderator-panel]').count()) === 0, 5000), 'host revokes: the moderator controls disappear')
+
+  // 8c. Accept music videos off (host): guests can't add video results
+  await host.click('[data-testid=ctl-accept-videos]')
+  await ann.fill('[data-testid=search-input]', 'daft punk get lucky official video')
+  await waitFor(async () => (await ann.getAttribute('[data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  const vStates = await ann.$$eval('[data-testid=search-result][data-kind=video] [data-testid=result-action]', (els) => els.map((e) => e.dataset.state))
+  check(vStates.length > 0 && vStates.every((s) => s === 'videos-off'), 'videos off: guests see video results disabled', `${vStates.length} videos`)
+  await clearSearch(ann)
+  await host.click('[data-testid=ctl-accept-videos]')
+
   // 9. Queue: add-as-upvote and simultaneous votes from two phones
   await search(bob, 'daft punk get lucky') // already played/playing: pick another
   carl = cliGuest('carl', code)
@@ -198,9 +232,9 @@ try {
   check(blocked.state === 'blocked-cap', 'host limit 2 blocks a guest over the limit', `state=${blocked.state}`)
   await host.selectOption('[data-testid=ctl-song-limit]', '0')
   await clearSearch(ann)
-  await host.keyboard.press('l')
+  await host.click('[data-testid=ctl-lock]')
   check(await waitFor(async () => (await bob.locator('[data-testid=banner-locked]').count()) === 1), 'lock: guests see the locked banner')
-  await host.keyboard.press('l')
+  await host.click('[data-testid=ctl-lock]')
   await host.click('[data-testid=ctl-add]')
   await host.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
   await waitFor(async () => (await host.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)

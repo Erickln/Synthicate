@@ -9,8 +9,8 @@ describe('applyServerMessage', () => {
       role: 'host', publicId: 'abc', code: 'K7RM', end: null,
     })
     const q = [item('a')]
-    expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: true, songLimit: 2 } }).patch).toEqual({
-      queue: q, locked: true, songLimit: 2, synced: true,
+    expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: true, songLimit: 2, acceptVideos: false } }).patch).toEqual({
+      queue: q, locked: true, songLimit: 2, acceptVideos: false, synced: true,
     })
   })
   it('records whether the first now_playing snapshot had a song, only once', () => {
@@ -24,6 +24,15 @@ describe('applyServerMessage', () => {
     const p = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false, positionMs: 42000, serverTime: 1 } }, 5000).patch
     expect(p.positionMs).toBe(42000)
     expect(p.receivedAt).toBe(5000)
+  })
+  it('tracks roles, the roster and import summaries', () => {
+    expect(applyServerMessage(s0, { type: 'role_updated', payload: { role: 'moderator' } }).patch).toEqual({ role: 'moderator' })
+    const users = [{ publicId: 'p1', nickname: 'ann', role: 'guest' as const }]
+    expect(applyServerMessage(s0, { type: 'roster_updated', payload: { users } }).patch).toEqual({ roster: users })
+    const r = applyServerMessage(s0, { type: 'import_done', payload: { title: 'Hits', added: 87, skipped: 12 } })
+    expect(r.toast?.text).toBe('Added 87 songs from “Hits” (12 skipped)')
+    const f = applyServerMessage(s0, { type: 'error', payload: { code: 'import_failed', message: 'Playlist not found or not public' } })
+    expect(f.toast?.text).toMatch(/not public/)
   })
   it('maps room_closed to the end screen and host_status to the banner', () => {
     expect(applyServerMessage(s0, { type: 'room_closed', payload: { reason: 'closed_by_host' } }).patch).toEqual({ end: 'room_closed' })

@@ -26,3 +26,9 @@ class ErrorBody(BaseModel):
 
 class HealthBody(BaseModel):
     status: str
+
+
+class PlaylistBody(CamelModel):
+    title: str
+    songs: list[Song]
+    total: int  # tracks in the playlist before filtering

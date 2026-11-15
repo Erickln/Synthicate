@@ -70,6 +70,7 @@ func run() error {
 	if cfg.CatalogEnforce {
 		hubOpts.Catalog = searchClient
 	}
+	hubOpts.Importer = searchClient
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	var static http.Handler
