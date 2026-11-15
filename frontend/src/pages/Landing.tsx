@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { t } from '../i18n/en'
-import { ApiError, createRoom, isValidRoomCode } from '../lib/api'
+import { ApiError, createRoom, getConfig, isValidRoomCode } from '../lib/api'
 import { lastHostedRoom, setHostToken } from '../lib/identity'
 import { errorText } from '../stores/roomStore'
 
@@ -11,6 +11,17 @@ export default function Landing() {
   const [error, setError] = useState<string | null>(null)
   const [code, setCode] = useState('')
   const [resumeCode] = useState(lastHostedRoom)
+  // Visitors who arrive through the party tunnel can only join; the host PC starts parties.
+  const [canCreate, setCanCreate] = useState(true)
+  useEffect(() => {
+    let alive = true
+    getConfig()
+      .then((c) => alive && setCanCreate(c.canCreateRoom !== false))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
 
   async function start() {
     setCreating(true)
@@ -44,6 +55,7 @@ export default function Landing() {
         <p className="mt-3 text-muted">{t.tagline}</p>
       </header>
 
+      {canCreate && (
       <section className="flex flex-col gap-3 rounded-2xl bg-surface p-6">
         <button
           onClick={start}
@@ -60,9 +72,11 @@ export default function Landing() {
           </Link>
         )}
       </section>
+      )}
 
       <form onSubmit={join} className="flex flex-col gap-3 rounded-2xl bg-surface p-6">
         <h2 className="font-semibold">{t.landing.joinTitle}</h2>
+        {!canCreate && <p className="text-sm text-muted">{t.landing.guestHint}</p>}
         <div className="flex gap-2">
           <input
             value={code}

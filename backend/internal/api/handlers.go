@@ -25,8 +25,8 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 
 // config exposes runtime settings the SPA can't know at build time (the quick-tunnel URL changes
 // on every party).
-func (s *server) config(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"publicUrl": s.PublicURL})
+func (s *server) config(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"publicUrl": s.PublicURL, "canCreateRoom": s.canCreateRoom(r)})
 }
 
 type createRoomResponse struct {
@@ -36,6 +36,10 @@ type createRoomResponse struct {
 }
 
 func (s *server) createRoom(w http.ResponseWriter, r *http.Request) {
+	if !s.canCreateRoom(r) {
+		writeError(w, http.StatusForbidden, "forbidden", "only the host can start a party here")
+		return
+	}
 	rm, token, err := s.Rooms.Create(r.Context())
 	if err != nil {
 		s.Logger.Error("create room failed", "err", err)

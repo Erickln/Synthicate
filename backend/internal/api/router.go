@@ -34,6 +34,8 @@ type Deps struct {
 	WS        http.Handler // GET /ws (WebSocket hub); optional
 	Static    http.Handler // built SPA (party mode); optional
 	PublicURL string       // public base URL for join links/QR (e.g. the quick-tunnel URL); optional
+	// HostOnlyRooms: requests that arrived through a proxy/tunnel can't create rooms (party mode).
+	HostOnlyRooms bool
 
 	// Optional overrides (tests). Zero values use production defaults.
 	CreateLimiter *RateLimiter
@@ -61,6 +63,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(s.logRequests)
 	r.Use(middleware.Recoverer)
+	r.Use(securityHeaders)
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if d.Static != nil && !strings.HasPrefix(req.URL.Path, "/api/") && req.URL.Path != "/ws" {
@@ -99,6 +102,31 @@ func (s *server) logRequests(next http.Handler) http.Handler {
 			"reqId", middleware.GetReqID(r.Context()),
 		)
 	})
+}
+
+// securityHeaders: no MIME sniffing, and our pages can't be framed by other sites (clickjacking).
+// Referrer-Policy stays at the browser default: YouTube's player needs the referrer (error 153).
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// viaProxy reports whether a request came through a proxy or tunnel. cloudflared always adds
+// these headers and remote clients can't strip them, so their absence means a direct local request.
+func viaProxy(r *http.Request) bool {
+	for _, h := range []string{"CF-Connecting-IP", "Cf-Ray", "X-Forwarded-For", "X-Real-IP", "Forwarded"} {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *server) canCreateRoom(r *http.Request) bool {
+	return !s.HostOnlyRooms || !viaProxy(r)
 }
 
 type errorBody struct {

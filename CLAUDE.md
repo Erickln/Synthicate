@@ -35,9 +35,8 @@ What this means for each phase:
 /search-service    Python FastAPI service (search + radio)
 /backend           Go API + WebSocket hub
 /frontend          React SPA (Host and Guest views)
-/deploy            docker-compose.yml, .env.example, nginx config
 /spike             Phase 0 throwaway experiments (not part of the app)
-/scripts           dev.sh (local stack in one command)
+/scripts           party.sh (real parties), dev.sh (dev stack), e2e.sh (browser tests)
 /.github/workflows CI/CD (deploy.yml)
 ```
 
@@ -167,7 +166,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 
 | Route | Success | Errors |
 |---|---|---|
-| `GET /api/config` | `200 {"publicUrl": "<PUBLIC_URL or empty>"}` | — |
+| `GET /api/config` | `200 {"publicUrl": "<PUBLIC_URL or empty>", "canCreateRoom": bool}` | — |
 | `GET /api/health` | `200 {"status":"ok","mongo":"ok"}` | `503 {"status":"degraded","mongo":"down"}` |
 | `POST /api/rooms` | `201 {code, hostToken, expiresAt}` | `429 rate_limited` (3 burst, then 1 per 10 s per IP; `Retry-After` header), `500 internal_error` |
 | `GET /api/rooms/{code}` | `200 {code, locked, createdAt, expiresAt}` (code is case-insensitive) | `400 invalid_room_code`, `404 room_not_found` (also when past `expiresAt`) |
@@ -196,6 +195,8 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 | `AUTOPLAY_BATCH` | `5` |
 | `STATIC_DIR` | empty (API only). Party mode: path to `frontend/dist`. Served with an SPA fallback; `assets/*` is cached immutable |
 | `PUBLIC_URL` | empty. Party mode: the quick-tunnel URL, exposed via `GET /api/config` for the QR code |
+| `BIND_ADDR` | empty (all interfaces). Party mode: `127.0.0.1`, so only this PC and the tunnel reach the backend and forwarded-IP headers can't be spoofed from the LAN |
+| `HOST_ONLY_ROOMS` | off. Party mode: on. Requests carrying proxy/tunnel headers get `403 forbidden` on `POST /api/rooms`, and `/api/config` reports `canCreateRoom:false` so the landing page hides "Start a party" for them |
 
 `cmd/server` loads `backend/.env` when it exists. Real env vars win over the file, and `${VAR}` references in it are expanded.
 
@@ -255,7 +256,6 @@ Each service's commands are filled in as that phase lands.
 | **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (25 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (32 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
 | **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts the **Cloudflare quick tunnel**, then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
-| deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
 
 ## Phases
 | # | Phase | Status |
@@ -269,7 +269,9 @@ Each service's commands are filled in as that phase lands.
 | 6 | **Local party mode + CI** (replaces "Compose + CI/CD → Proxmox") | ✅ |
 | 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 
-**Status:** All planned phases (0–7) are done.
+**Status:** All planned phases (0–7) are done. A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
+
+**Maintenance checks:** `cd backend && go run golang.org/x/vuln/cmd/govulncheck@latest ./...`, `cd frontend && npm audit --omit=dev`, `search-service/.venv/bin/pip-audit -r search-service/requirements.txt`.
 
 ### Phase 6: Local party mode + CI (done; see "Commands" and `README.md`)
 - **CI** (`.github/workflows/ci.yml`) runs on every push and PR, with three jobs:

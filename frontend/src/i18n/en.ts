@@ -9,6 +9,7 @@ export const en = {
     startParty: 'Start a party',
     starting: 'Creating room…',
     startHint: 'Open this on the computer that plays the music (and streams it).',
+    guestHint: 'Got a room code from the host? Enter it here.',
     joinTitle: 'Join a party',
     joinPlaceholder: 'Room code',
     joinButton: 'Join',
@@ -166,7 +167,8 @@ export const en = {
     invalid_song: 'That song can’t be added.',
     song_unplayable: 'A song couldn’t be played here and was skipped.',
     network: 'Can’t reach the server.',
-  } satisfies Record<ErrorCode | 'network', string>,
+    forbidden: 'Only the host can start a party here.',
+  } satisfies Record<ErrorCode | 'network' | 'forbidden', string>,
 }
 
 export type Strings = typeof en

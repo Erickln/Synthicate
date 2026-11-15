@@ -104,6 +104,8 @@ fi
 # ---- 5. Backend (serves the built app + /api + /ws on one port) -----------------------------
 BACKEND_ENV=(
   PORT="$PORT"
+  BIND_ADDR=127.0.0.1
+  HOST_ONLY_ROOMS=1
   STATIC_DIR="$ROOT/frontend/dist"
   MONGO_URI="mongodb://127.0.0.1:$MONGO_PORT"
   MONGO_DB=democrajam

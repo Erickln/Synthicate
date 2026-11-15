@@ -103,9 +103,9 @@ func TestStaticRequiresIndex(t *testing.T) {
 func TestConfigEndpoint(t *testing.T) {
 	h := newStaticRouter(t)
 	rec := get(h, "GET", "/api/config")
-	var body map[string]string
+	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if rec.Code != 200 || body["publicUrl"] != "https://abc.trycloudflare.com" {
+	if rec.Code != 200 || body["publicUrl"] != "https://abc.trycloudflare.com" || body["canCreateRoom"] != true {
 		t.Fatalf("config: %d %v", rec.Code, body)
 	}
 	// Without party settings: empty publicUrl, unknown routes stay JSON 404.
@@ -115,5 +115,42 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 	if rec := get(e.h, "GET", "/join/ABCD"); rec.Code != 404 {
 		t.Errorf("dev mode should not serve the SPA: %d", rec.Code)
+	}
+}
+
+func TestHostOnlyRooms(t *testing.T) {
+	e := newEnv(t)
+	h := NewRouter(Deps{
+		Rooms: e.rooms, Search: e.search, PingMongo: func(context.Context) error { return nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HostOnlyRooms: true,
+	})
+	req := func(method, path string, hdr map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	tunnel := map[string]string{"CF-Connecting-IP": "203.0.113.7"}
+	if rec := req("POST", "/api/rooms", nil); rec.Code != 201 {
+		t.Fatalf("local create: %d", rec.Code)
+	}
+	if rec := req("POST", "/api/rooms", tunnel); rec.Code != 403 || !strings.Contains(rec.Body.String(), `"forbidden"`) {
+		t.Fatalf("tunnel create: %d %s", rec.Code, rec.Body)
+	}
+	if rec := req("POST", "/api/rooms", map[string]string{"X-Forwarded-For": "1.2.3.4"}); rec.Code != 403 {
+		t.Fatalf("forwarded create: %d", rec.Code)
+	}
+	if rec := req("GET", "/api/config", tunnel); !strings.Contains(rec.Body.String(), `"canCreateRoom":false`) {
+		t.Fatalf("tunnel config: %s", rec.Body)
+	}
+	if rec := req("GET", "/api/config", nil); !strings.Contains(rec.Body.String(), `"canCreateRoom":true`) || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("local config/headers: %s %v", rec.Body, rec.Header())
+	}
+	// Without the setting, tunnel visitors may create rooms (plain dev/server use).
+	if rec := get(e.h, "GET", "/api/config"); !strings.Contains(rec.Body.String(), `"canCreateRoom":true`) {
+		t.Fatalf("default config: %s", rec.Body)
 	}
 }

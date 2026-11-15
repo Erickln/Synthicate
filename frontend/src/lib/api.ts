@@ -44,6 +44,8 @@ export interface RoomInfo {
 export interface AppConfig {
   /** Public base URL for join links/QR (the party's quick-tunnel URL); empty when not set. */
   publicUrl: string
+  /** False for visitors who came through the party tunnel: only the host PC starts parties. */
+  canCreateRoom?: boolean
 }
 
 export const getConfig = () => request<AppConfig>('/api/config')

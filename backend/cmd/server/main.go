@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -77,17 +78,18 @@ func run() error {
 		logger.Info("public URL", "url", cfg.PublicURL)
 	}
 	handler := api.NewRouter(api.Deps{
-		Rooms:     rooms,
-		WS:        wsHub.Handler(),
-		Static:    static,
-		PublicURL: cfg.PublicURL,
-		Search:    searchClient,
-		PingMongo: func(ctx context.Context) error { return store.Ping(ctx, client) },
-		Logger:    logger,
+		Rooms:         rooms,
+		WS:            wsHub.Handler(),
+		Static:        static,
+		PublicURL:     cfg.PublicURL,
+		HostOnlyRooms: cfg.HostOnlyRooms,
+		Search:        searchClient,
+		PingMongo:     func(ctx context.Context) error { return store.Ping(ctx, client) },
+		Logger:        logger,
 	})
 
 	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
+		Addr:              net.JoinHostPort(cfg.BindAddr, cfg.Port),
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,

@@ -25,6 +25,9 @@ type Config struct {
 	// Party mode
 	StaticDir string // serve the built SPA from here (empty: API only, as in dev)
 	PublicURL string // public base URL shown in the QR / join link (e.g. the quick-tunnel URL)
+	BindAddr  string // interface to listen on (empty: all). Party mode uses 127.0.0.1
+	// HostOnlyRooms: only requests that did not come through a proxy/tunnel may create rooms.
+	HostOnlyRooms bool
 
 	// WebSocket hub
 	AllowedOrigins    []string
@@ -49,6 +52,11 @@ func Load() (Config, error) {
 
 		StaticDir: strings.TrimSpace(os.Getenv("STATIC_DIR")),
 		PublicURL: strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
+		BindAddr:  strings.TrimSpace(os.Getenv("BIND_ADDR")),
+		HostOnlyRooms: func() bool {
+			v := strings.ToLower(strings.TrimSpace(os.Getenv("HOST_ONLY_ROOMS")))
+			return v == "1" || v == "true" || v == "yes"
+		}(),
 
 		AllowedOrigins:    list("ALLOWED_ORIGINS"),
 		HostGrace:         dur("HOST_GRACE", 3*time.Second, &errs),
