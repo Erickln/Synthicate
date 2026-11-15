@@ -1,34 +1,83 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router'
-import { ConfirmDialog, ConnectionPill, EndScreen, Toasts } from '../components/common'
+import { ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
 import { AddSongDrawer } from '../components/host/AddSongDrawer'
-import { HostControls, NowPlaying, RoomCodePanel, UpNext } from '../components/host/HostPanels'
+import { HostControls, JoinPanel, NowPlaying, UpNext } from '../components/host/HostPanels'
 import { SortableQueue } from '../components/host/SortableQueue'
 import { usePublicUrl } from '../hooks/usePublicUrl'
+import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { t } from '../i18n/en'
-import { isValidRoomCode } from '../lib/api'
-import { displayName, joinUrl } from '../lib/format'
-import { clearHostToken, getHostToken } from '../lib/identity'
+import { ApiError, claimHost } from '../lib/api'
+import { displayName } from '../lib/format'
+import { clearHostToken, setHostToken } from '../lib/identity'
+import { getShowQr, setShowQr } from '../lib/prefs'
 import { useRoomStore } from '../stores/roomStore'
 import type { QueueItem } from '../types/ws'
 
 type Dialog = { kind: 'end' } | { kind: 'ban'; item: QueueItem } | null
 
-export default function HostPage() {
-  const code = (useParams().code ?? '').toUpperCase()
-  const [token] = useState(() => (isValidRoomCode(code) ? getHostToken(code) : null))
+type Claim = { status: 'claiming' } | { status: 'ready'; code: string; token: string } | { status: 'forbidden' } | { status: 'error' }
 
-  if (!isValidRoomCode(code)) return <EndScreen reason="room_not_found" />
-  if (!token) return <EndScreen reason="not_host" />
-  return <HostRoom code={code} token={token} />
+/**
+ * Single-room mode: opening /host starts the party (or takes over the running one) right away.
+ * Only the host PC may do this; visitors through the tunnel get "not the host".
+ */
+export default function HostPage() {
+  const [claim, setClaim] = useState<Claim>({ status: 'claiming' })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    claimHost()
+      .then((r) => {
+        if (!alive) return
+        setHostToken(r.code, r.hostToken)
+        setClaim({ status: 'ready', code: r.code, token: r.hostToken })
+      })
+      .catch((err) => {
+        if (alive) setClaim(err instanceof ApiError && err.status === 403 ? { status: 'forbidden' } : { status: 'error' })
+      })
+    return () => {
+      alive = false
+    }
+  }, [attempt])
+
+  const restart = () => {
+    useRoomStore.getState().reset() // drop the ended party's state before the new one renders
+    setClaim({ status: 'claiming' })
+    setAttempt((a) => a + 1)
+  }
+  const restartButton = (label: string) => (
+    <button onClick={restart} className="mt-2 rounded-xl bg-accent px-6 py-3 font-semibold text-white hover:bg-accent-2" data-testid="host-restart">
+      {label}
+    </button>
+  )
+
+  switch (claim.status) {
+    case 'claiming':
+      return <WaitingScreen title={t.session.claiming} />
+    case 'forbidden':
+      return <EndScreen reason="not_host" />
+    case 'error':
+      return <EndScreen reason="protocol_error" note={t.session.claimFailed} action={restartButton(t.session.retry)} />
+    case 'ready':
+      return <HostRoom key={claim.code} code={claim.code} token={claim.token} onRestart={restartButton} />
+  }
 }
 
-function HostRoom({ code, token }: { code: string; token: string }) {
+function HostRoom({ code, token, onRestart }: { code: string; token: string; onRestart: (label: string) => React.ReactNode }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
-  const { status, queue, nowPlaying, paused, locked, songLimit, end, snapshotHadSong } = useRoomStore()
+  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, end } = useRoomStore()
+  const [volume, setVolume] = useLocalVolume()
+  const [showQr, setShowQrState] = useState(getShowQr)
+  const toggleQr = useCallback(() => {
+    setShowQrState((v) => {
+      setShowQr(!v)
+      return !v
+    })
+  }, [])
   const playerRef = useRef<HostPlayerHandle>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [dialog, setDialog] = useState<Dialog>(null)
@@ -36,7 +85,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
   const closeDrawer = useCallback(() => setAdding(false), [])
   const online = status === 'open'
 
-  // A closed room's token is useless; forget it so the landing page stops offering it.
+  // A closed room's token is useless.
   useEffect(() => {
     if (end === 'room_closed' || end === 'room_not_found' || end === 'invalid_host_token') clearHostToken(code)
   }, [end, code])
@@ -72,6 +121,9 @@ function HostRoom({ code, token }: { code: string; token: string }) {
         case 'h':
           setControlsVisible((v) => !v)
           break
+        case 'q':
+          toggleQr()
+          break
         case 'a':
           if (online) {
             setControlsVisible(true)
@@ -85,14 +137,14 @@ function HostRoom({ code, token }: { code: string; token: string }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, adding, online, skip, togglePause, toggleLock])
+  }, [dialog, adding, online, skip, togglePause, toggleLock, toggleQr])
 
-  if (end) return <EndScreen reason={end} />
+  if (end) return <EndScreen reason={end} action={end === 'room_closed' || end === 'room_not_found' ? onRestart(t.session.newParty) : undefined} />
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)_400px] gap-6 overflow-hidden p-6" data-testid="host-page">
       <div className="flex min-h-0 flex-col gap-4">
-        <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} serverPaused={paused} snapshotHadSong={snapshotHadSong} />
+        <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
         <NowPlaying item={nowPlaying} paused={paused} locked={locked} />
         {controlsVisible && (
           <HostControls
@@ -108,6 +160,10 @@ function HostRoom({ code, token }: { code: string; token: string }) {
             onAddSong={() => setAdding(true)}
             songLimit={songLimit}
             onSongLimit={(limit) => send('host_set_song_limit', { limit })}
+            volume={volume}
+            onVolume={setVolume}
+            showQr={showQr}
+            onToggleQr={toggleQr}
           />
         )}
       </div>
@@ -118,7 +174,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
             <ConnectionPill status={status} />
           </div>
         )}
-        <RoomCodePanel code={code} url={joinUrl(publicBase, code)} />
+        {showQr && <JoinPanel url={`${publicBase}/`} />}
         {controlsVisible && online ? (
           <SortableQueue
             queue={queue}

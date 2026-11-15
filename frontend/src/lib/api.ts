@@ -50,6 +50,23 @@ export interface AppConfig {
 
 export const getConfig = () => request<AppConfig>('/api/config')
 
+/** Single-room mode: the active party, if any (404 = none yet). */
+export const getSession = () => request<{ code: string }>('/api/session')
+
+/**
+ * Host: start the party, or take over the running one with a fresh host token.
+ * Concurrent calls share one request: each claim rotates the token, so two overlapping claims
+ * (e.g. React StrictMode running the effect twice) could otherwise leave this page holding the
+ * token the other claim just replaced.
+ */
+let claimInFlight: Promise<{ code: string; hostToken: string }> | null = null
+export function claimHost(): Promise<{ code: string; hostToken: string }> {
+  claimInFlight ??= request<{ code: string; hostToken: string }>('/api/session/host', { method: 'POST' }).finally(() => {
+    claimInFlight = null
+  })
+  return claimInFlight
+}
+
 export const createRoom = () => request<CreatedRoom>('/api/rooms', { method: 'POST' })
 
 export const getRoom = (code: string) => request<RoomInfo>(`/api/rooms/${encodeURIComponent(code)}`)

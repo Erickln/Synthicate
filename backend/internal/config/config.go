@@ -34,7 +34,8 @@ type Config struct {
 	HostGrace         time.Duration
 	RoomIdleUnload    time.Duration
 	MaxClientsPerRoom int
-	AutoplayBatch     int
+	AutoplayTarget    int
+	CatalogEnforce    bool // add_song only accepts songs the server got from YouTube Music
 }
 
 // Load reads configuration from the environment. MONGO_URI is required.
@@ -50,19 +51,17 @@ func Load() (Config, error) {
 		SearchCacheMax:   integer("SEARCH_CACHE_MAX", 500, &errs),
 		RoomTTL:          dur("ROOM_TTL", 12*time.Hour, &errs),
 
-		StaticDir: strings.TrimSpace(os.Getenv("STATIC_DIR")),
-		PublicURL: strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
-		BindAddr:  strings.TrimSpace(os.Getenv("BIND_ADDR")),
-		HostOnlyRooms: func() bool {
-			v := strings.ToLower(strings.TrimSpace(os.Getenv("HOST_ONLY_ROOMS")))
-			return v == "1" || v == "true" || v == "yes"
-		}(),
+		StaticDir:     strings.TrimSpace(os.Getenv("STATIC_DIR")),
+		PublicURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
+		BindAddr:      strings.TrimSpace(os.Getenv("BIND_ADDR")),
+		HostOnlyRooms: boolean("HOST_ONLY_ROOMS", false),
 
 		AllowedOrigins:    list("ALLOWED_ORIGINS"),
 		HostGrace:         dur("HOST_GRACE", 3*time.Second, &errs),
 		RoomIdleUnload:    dur("ROOM_IDLE_UNLOAD", 2*time.Minute, &errs),
 		MaxClientsPerRoom: integer("MAX_CLIENTS_PER_ROOM", 100, &errs),
-		AutoplayBatch:     integer("AUTOPLAY_BATCH", 5, &errs),
+		AutoplayTarget:    integer("AUTOPLAY_TARGET", 10, &errs),
+		CatalogEnforce:    boolean("CATALOG_ENFORCE", true),
 	}
 	if c.MongoURI == "" {
 		errs = append(errs, errors.New("MONGO_URI is required"))
@@ -73,8 +72,8 @@ func Load() (Config, error) {
 	if c.RoomTTL <= 0 {
 		errs = append(errs, errors.New("ROOM_TTL must be positive"))
 	}
-	if c.MaxClientsPerRoom < 1 || c.AutoplayBatch < 1 {
-		errs = append(errs, errors.New("MAX_CLIENTS_PER_ROOM and AUTOPLAY_BATCH must be >= 1"))
+	if c.MaxClientsPerRoom < 1 || c.AutoplayTarget < 1 {
+		errs = append(errs, errors.New("MAX_CLIENTS_PER_ROOM and AUTOPLAY_TARGET must be >= 1"))
 	}
 	if c.SearchCacheMax < 0 {
 		errs = append(errs, errors.New("SEARCH_CACHE_MAX must be >= 0"))
@@ -98,6 +97,17 @@ func list(key string) []string {
 		}
 	}
 	return out
+}
+
+// boolean parses 1/true/yes/on and 0/false/no/off; anything else (or unset) gives def.
+func boolean(key string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return def
 }
 
 func dur(key string, def time.Duration, errs *[]error) time.Duration {

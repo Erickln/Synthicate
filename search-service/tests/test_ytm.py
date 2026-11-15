@@ -50,9 +50,28 @@ def test_join_artists():
 
 
 def test_to_song_uses_duration_seconds_then_strings():
-    assert to_song({"videoId": "a", "title": "t", "duration_seconds": 100}).duration_seconds == 100
-    assert to_song({"videoId": "a", "title": "t", "duration": "2:00"}).duration_seconds == 120
-    assert to_song({"videoId": "a", "title": "t", "length": "3:00"}).duration_seconds == 180
+    assert to_song({"videoId": "a", "title": "t", "duration_seconds": 100}, "song").duration_seconds == 100
+    assert to_song({"videoId": "a", "title": "t", "duration": "2:00"}, "song").duration_seconds == 120
+    assert to_song({"videoId": "a", "title": "t", "length": "3:00"}, "song").duration_seconds == 180
+
+
+@pytest.mark.parametrize(
+    ("video_type", "default", "expected"),
+    [
+        ("MUSIC_VIDEO_TYPE_ATV", None, "song"),
+        ("MUSIC_VIDEO_TYPE_OMV", None, "video"),
+        ("MUSIC_VIDEO_TYPE_UGC", "song", None),  # user uploads are never accepted
+        ("MUSIC_VIDEO_TYPE_PODCAST_EPISODE", None, None),
+        (None, "song", "song"),  # missing type: caller's default (songs filter)
+        (None, None, None),
+    ],
+)
+def test_kind_mapping(video_type, default, expected):
+    raw = {"videoId": "a", "title": "t", "duration": "3:00"}
+    if video_type:
+        raw["videoType"] = video_type
+    song = to_song(raw, default)
+    assert (song.kind if song else None) == expected
 
 
 @pytest.mark.parametrize(
@@ -79,5 +98,5 @@ def test_normalize_filters_dedupes_excludes_and_limits():
         {"videoId": "b", "title": "B", "duration": "2:00"},
         {"videoId": "c", "title": "C", "duration": "2:00"},
     ]
-    out = normalize(items, max_seconds=600, limit=3, exclude={"seed"})
+    out = normalize(items, max_seconds=600, limit=3, exclude={"seed"}, default_kind="song")
     assert [s.video_id for s in out] == ["a", "edge", "b"]

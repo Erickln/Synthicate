@@ -119,8 +119,25 @@ async def search(
         raise ApiError(400, "query_too_long", f"query must be at most {MAX_QUERY_LENGTH} characters")
     n = limit or settings.search_default_limit
 
-    raw = await call_upstream(lambda: ytm.search(query, filter="songs", limit=n), settings, "search")
-    return normalize(raw or [], max_seconds=settings.max_duration_seconds, limit=n)
+    # YouTube Music songs and official music videos, searched in parallel. Songs come first.
+    n_videos = max(3, min(8, n // 2))
+    results = await asyncio.gather(
+        call_upstream(lambda: ytm.search(query, filter="songs", limit=n), settings, "search songs"),
+        call_upstream(lambda: ytm.search(query, filter="videos", limit=n_videos), settings, "search videos"),
+        return_exceptions=True,
+    )
+    songs_raw, videos_raw = results
+    if isinstance(songs_raw, BaseException) and isinstance(videos_raw, BaseException):
+        raise songs_raw
+    max_s = settings.max_duration_seconds
+    songs = [] if isinstance(songs_raw, BaseException) else normalize(songs_raw or [], max_seconds=max_s, limit=n, default_kind="song")
+    seen = {s.video_id for s in songs}
+    videos = (
+        []
+        if isinstance(videos_raw, BaseException)
+        else normalize(videos_raw or [], max_seconds=max_s, limit=n_videos, exclude=seen)
+    )
+    return songs + videos
 
 
 @app.get("/radio", response_model=list[Song], responses=ERROR_RESPONSES)

@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
 )
 
 func newStaticRouter(t *testing.T) http.Handler {
@@ -152,5 +155,58 @@ func TestHostOnlyRooms(t *testing.T) {
 	// Without the setting, tunnel visitors may create rooms (plain dev/server use).
 	if rec := get(e.h, "GET", "/api/config"); !strings.Contains(rec.Body.String(), `"canCreateRoom":true`) {
 		t.Fatalf("default config: %s", rec.Body)
+	}
+}
+
+type fakeSessions struct {
+	code   string
+	claims int
+}
+
+func (f *fakeSessions) ActiveCode(context.Context) (string, error) {
+	if f.code == "" {
+		return "", room.ErrNotFound
+	}
+	return f.code, nil
+}
+
+func (f *fakeSessions) ClaimHost(context.Context) (string, string, error) {
+	f.claims++
+	if f.code == "" {
+		f.code = "K7RM"
+	}
+	return f.code, "tok-123", nil
+}
+
+func TestSessionEndpoints(t *testing.T) {
+	e := newEnv(t)
+	fs := &fakeSessions{}
+	h := NewRouter(Deps{
+		Rooms: e.rooms, Search: e.search, PingMongo: func(context.Context) error { return nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Sessions: fs, HostOnlyRooms: true,
+		CreateLimiter: NewRateLimiter(time.Hour, 2),
+	})
+	if rec := get(h, "GET", "/api/session"); rec.Code != 404 || !strings.Contains(rec.Body.String(), "no_session") {
+		t.Fatalf("no session: %d %s", rec.Code, rec.Body)
+	}
+	rec := get(h, "POST", "/api/session/host")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"hostToken":"tok-123"`) || !strings.Contains(rec.Body.String(), `"code":"K7RM"`) {
+		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(h, "GET", "/api/session"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"code":"K7RM"`) {
+		t.Fatalf("active: %d %s", rec.Code, rec.Body)
+	}
+	r := httptest.NewRequest("POST", "/api/session/host", nil)
+	r.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != 403 || fs.claims != 1 {
+		t.Fatalf("tunnel claim: %d (claims=%d)", rec.Code, fs.claims)
+	}
+	// Refreshing the host page many times never hits a rate limit.
+	for i := 0; i < 20; i++ {
+		if rec := get(h, "POST", "/api/session/host"); rec.Code != 200 {
+			t.Fatalf("claim %d: %d", i, rec.Code)
+		}
 	}
 }

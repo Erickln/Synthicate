@@ -14,6 +14,7 @@ import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import { applyMove } from '../../lib/queueOrder'
 import type { QueueItem } from '../../types/ws'
+import { KindBadge } from '../media'
 import { BanIcon, CloseIcon, GripIcon, PinIcon, StarIcon, VoteIcon } from '../icons'
 
 interface Props {
@@ -113,7 +114,10 @@ function SortableRow({
         <div className="h-10 w-10 shrink-0 rounded-md bg-line" />
       )}
       <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold">{item.song.title}</p>
+        <p className="flex items-center gap-2 truncate font-semibold">
+          <span className="truncate">{item.song.title}</span>
+          <KindBadge song={item.song} />
+        </p>
         <p className="flex items-center gap-1.5 truncate text-sm text-muted">
           {item.isAutoplay ? (
             <span className="rounded bg-line px-1.5 py-0.5 text-xs uppercase tracking-wide">{t.host.autoplay}</span>

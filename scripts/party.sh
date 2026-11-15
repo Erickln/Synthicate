@@ -134,12 +134,12 @@ if [[ -n "$PUBLIC_URL" ]]; then
 fi
 
 # ---- 6. Ready --------------------------------------------------------------------------------
-HOST_URL="http://localhost:$PORT"
+HOST_URL="http://localhost:$PORT/host"
 echo
 printf '  %s🎉 DemocraJam party is running%s\n\n' "$c_green" "$c_off"
 printf '  Host (open on this PC, signed in to YouTube Premium):  %s\n' "$HOST_URL"
 if [[ -n "$PUBLIC_URL" ]]; then
-  printf '  Friends join at:  %s%s%s   (the QR code on the Host screen points here)\n' "$c_green" "$PUBLIC_URL" "$c_off"
+  printf '  Friends join at:  %s%s/%s   (the QR code on the Host screen points here)\n' "$c_green" "$PUBLIC_URL" "$c_off"
 else
   printf '  %sNo tunnel (--no-tunnel): only this PC can join.%s\n' "$c_dim" "$c_off"
 fi

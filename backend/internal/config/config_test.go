@@ -11,7 +11,7 @@ import (
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("MONGO_URI", "mongodb://localhost:27017")
 	for _, k := range []string{"PORT", "MONGO_DB", "SEARCH_SERVICE_URL", "SEARCH_TIMEOUT", "SEARCH_CACHE_TTL", "SEARCH_CACHE_MAX", "ROOM_TTL", "LOG_LEVEL",
-		"ALLOWED_ORIGINS", "HOST_GRACE", "ROOM_IDLE_UNLOAD", "MAX_CLIENTS_PER_ROOM", "AUTOPLAY_BATCH", "STATIC_DIR", "PUBLIC_URL"} {
+		"ALLOWED_ORIGINS", "HOST_GRACE", "ROOM_IDLE_UNLOAD", "MAX_CLIENTS_PER_ROOM", "AUTOPLAY_TARGET", "CATALOG_ENFORCE", "STATIC_DIR", "PUBLIC_URL"} {
 		t.Setenv(k, "")
 	}
 	c, err := Load()
@@ -22,7 +22,7 @@ func TestLoadDefaults(t *testing.T) {
 		c.SearchTimeout != 10*time.Second || c.SearchCacheTTL != 2*time.Minute || c.SearchCacheMax != 500 ||
 		c.RoomTTL != 12*time.Hour || c.LogLevel != slog.LevelInfo ||
 		c.AllowedOrigins != nil || c.HostGrace != 3*time.Second || c.RoomIdleUnload != 2*time.Minute ||
-		c.MaxClientsPerRoom != 100 || c.AutoplayBatch != 5 || c.StaticDir != "" || c.PublicURL != "" {
+		c.MaxClientsPerRoom != 100 || c.AutoplayTarget != 10 || !c.CatalogEnforce || c.StaticDir != "" || c.PublicURL != "" {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }

@@ -39,11 +39,21 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	cache   *Cache
+	catalog *Catalog
 }
 
 func NewClient(baseURL string, timeout time.Duration, cache *Cache) *Client {
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: timeout}, cache: cache}
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		http:    &http.Client{Timeout: timeout},
+		cache:   cache,
+		catalog: NewCatalog(24*time.Hour, 20000),
+	}
 }
+
+// Lookup reports whether the server got this song from YouTube Music (search or radio), with
+// its trusted metadata. Implements hub.Catalog.
+func (c *Client) Lookup(videoID string) (room.Song, bool) { return c.catalog.Lookup(videoID) }
 
 // NormalizeQuery trims and validates a query, returning the cleaned query.
 func NormalizeQuery(q string) (string, error) {
@@ -65,6 +75,7 @@ func (c *Client) Search(ctx context.Context, q string) ([]room.Song, error) {
 	}
 	key := strings.ToLower(q)
 	if songs, ok := c.cache.Get(key); ok {
+		c.catalog.Record(songs)
 		return songs, nil
 	}
 	songs, err := c.get(ctx, "/search", url.Values{"q": {q}})
@@ -72,12 +83,17 @@ func (c *Client) Search(ctx context.Context, q string) ([]room.Song, error) {
 		return nil, err
 	}
 	c.cache.Set(key, songs)
+	c.catalog.Record(songs)
 	return songs, nil
 }
 
 // Radio returns up to limit tracks related to videoID (not cached; used for autoplay refill).
 func (c *Client) Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error) {
-	return c.get(ctx, "/radio", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}})
+	songs, err := c.get(ctx, "/radio", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}})
+	if err == nil {
+		c.catalog.Record(songs)
+	}
+	return songs, err
 }
 
 type upstreamError struct {

@@ -36,16 +36,16 @@ wait_for() { # url, name
 }
 
 # 1. Search service
-if ! docker image inspect democrajam-search >/dev/null 2>&1; then
-  log "building search-service image…"
-  docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
-fi
+# Always build: instant when cached, and never runs a stale image after search-service changes.
+log "building search-service image…"
+docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
 docker rm -f "$SEARCH_CTR" >/dev/null 2>&1 || true
 docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" democrajam-search >/dev/null
 log "search service on :$SEARCH_PORT"
 
 # 2. MongoDB (optional local container)
 BACKEND_ENV=(SEARCH_SERVICE_URL="http://localhost:$SEARCH_PORT" PORT="$BACKEND_PORT")
+[[ -n "${CATALOG_ENFORCE:-}" ]] && BACKEND_ENV+=(CATALOG_ENFORCE="$CATALOG_ENFORCE")
 if [[ "${DJ_LOCAL_MONGO:-}" == 1 ]]; then
   docker rm -f "$MONGO_CTR" >/dev/null 2>&1 || true
   docker run -d --rm --name "$MONGO_CTR" -p "$MONGO_PORT:27017" mongo:8 >/dev/null
@@ -70,5 +70,5 @@ log "backend on :$BACKEND_PORT"
 (cd "$ROOT/frontend" && VITE_BACKEND_URL="http://localhost:$BACKEND_PORT" exec ./node_modules/.bin/vite --port "$FRONTEND_PORT" --strictPort) &
 PIDS+=($!)
 
-log "ready → http://localhost:$FRONTEND_PORT   (Ctrl-C to stop)"
+log "ready → guests http://localhost:$FRONTEND_PORT/ · host http://localhost:$FRONTEND_PORT/host   (Ctrl-C to stop)"
 wait

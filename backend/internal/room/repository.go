@@ -8,6 +8,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/Erickln/DemocraJam/backend/internal/store"
 )
@@ -93,6 +94,33 @@ func (r *Repository) Save(ctx context.Context, rm *Room) error {
 func (r *Repository) Delete(ctx context.Context, code string) error {
 	if _, err := r.coll.DeleteOne(ctx, bson.M{"roomCode": code}); err != nil {
 		return fmt.Errorf("delete room: %w", err)
+	}
+	return nil
+}
+
+// FindActive returns the newest room that hasn't expired (single-room mode's "the party").
+func (r *Repository) FindActive(ctx context.Context) (*Room, error) {
+	var rm Room
+	opts := options.FindOne().SetSort(bson.D{{Key: "createdAt", Value: -1}})
+	err := r.coll.FindOne(ctx, bson.M{"expiresAt": bson.M{"$gt": r.now()}}, opts).Decode(&rm)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find active room: %w", err)
+	}
+	return &rm, nil
+}
+
+// SetHostTokenHash replaces a room's host token hash. Only call it for rooms the hub has not
+// loaded (hub.RotateHostToken handles loaded ones), or the in-memory copy would overwrite it.
+func (r *Repository) SetHostTokenHash(ctx context.Context, code, hash string) error {
+	res, err := r.coll.UpdateOne(ctx, bson.M{"roomCode": code}, bson.M{"$set": bson.M{"hostTokenHash": hash}})
+	if err != nil {
+		return fmt.Errorf("set host token: %w", err)
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

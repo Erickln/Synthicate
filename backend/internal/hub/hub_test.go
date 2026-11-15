@@ -567,8 +567,10 @@ func TestAutoplayRefillWhenQueueEmpties(t *testing.T) {
 			t.Errorf("bad autoplay item %+v", it)
 		}
 	}
-	if seeds := e.radio.seedList(); len(seeds) != 1 || seeds[0] != song("s1").VideoID {
-		t.Errorf("radio seeds = %v", seeds)
+	for _, seed := range e.radio.seedList() { // seeded by s1: first while queued, then while playing
+		if seed != song("s1").VideoID {
+			t.Errorf("radio seeds = %v", e.radio.seedList())
+		}
 	}
 	// A real request still outranks autoplay.
 	g.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
@@ -900,4 +902,214 @@ func TestHostPickFlagInDTO(t *testing.T) {
 	if !by["Song pick"] || by["Song mine"] {
 		t.Fatalf("byHost = %v", by)
 	}
+}
+
+// ---- Phase 8: catalog, autoplay buffer, sessions ----
+
+type fakeCatalog map[string]room.Song
+
+func (c fakeCatalog) Lookup(id string) (room.Song, bool) { s, ok := c[id]; return s, ok }
+
+func TestCatalogEnforcedWithServerMetadata(t *testing.T) {
+	known := song("known")
+	known.Title, known.Kind = "Trusted Title", room.KindVideo
+	e := newEnv(t, func(o *Options) { o.Catalog = fakeCatalog{known.VideoID: known} })
+	g := e.join("ann", "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("random")}, "r1")
+	if p := g.expectError(room.CodeInvalidSong); p.RequestID != "r1" || !strings.Contains(p.Message, "search") {
+		t.Fatalf("not-in-catalog error = %+v", p)
+	}
+	spoofed := song("known")
+	spoofed.Title, spoofed.DurationSeconds = "SPOOFED", 1
+	g.send(TypeAddSong, AddSongPayload{Song: spoofed}, "")
+	q := g.expectQueue("catalog song added", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 })
+	if it := q.Queue[0]; it.Song.Title != "Trusted Title" || it.Song.Kind != room.KindVideo || it.Song.DurationSeconds != 180 {
+		t.Fatalf("server metadata not used: %+v", it.Song)
+	}
+	h := e.host() // the host is held to the catalog too
+	h.send(TypeAddSong, AddSongPayload{Song: song("random")}, "")
+	h.expectError(room.CodeInvalidSong)
+}
+
+func radioSongs(prefix string, n int) []room.Song {
+	out := make([]room.Song, n)
+	for i := range out {
+		out[i] = song(fmt.Sprintf("%s%02d", prefix, i))
+	}
+	return out
+}
+
+func TestAutoplayTopsUpToTarget(t *testing.T) {
+	e := newEnv(t)
+	e.radio.songs = radioSongs("r", 15)
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	// Seeded by the queued request (nothing played yet): fills to 10 without starting playback.
+	q := h.expectQueue("topped up to 10", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 10 })
+	if q.Queue[0].Song.Title != "Song s1" || q.Queue[0].IsAutoplay {
+		t.Fatalf("real request must stay first: %s", titles(q))
+	}
+	h.expectNo(TypeNowPlaying, 150*time.Millisecond) // party not started: no auto-advance
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	h.expectQueue("refilled to 10 after a pop", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 10 })
+}
+
+func TestExhaustedSeedIsNotRequeried(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.RefillBackoff = time.Millisecond })
+	e.radio.songs = radioSongs("r", 3) // fewer than the target, and the same every time
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("3 autoplay added", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 4 })
+	eventually(t, "second radio call finds nothing new", func() bool { return len(e.radio.seedList()) == 2 })
+	for i := 0; i < 10; i++ {
+		h.send(TypeHostPause, struct{}{}, "")
+		h.send(TypeHostResume, struct{}{}, "")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(e.radio.seedList()); n != 2 {
+		t.Fatalf("radio called %d times for an exhausted seed, want 2", n)
+	}
+}
+
+type memSessions struct {
+	*memStore
+	created int
+}
+
+func (m *memSessions) FindActive(context.Context) (*room.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best *room.Room
+	for _, rm := range m.rooms {
+		if rm.ExpiresAt.After(time.Now()) && (best == nil || rm.CreatedAt.After(best.CreatedAt)) {
+			best = rm
+		}
+	}
+	if best == nil {
+		return nil, room.ErrNotFound
+	}
+	return best.Clone(), nil
+}
+
+func (m *memSessions) Create(context.Context) (*room.Room, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.created++
+	token := room.NewHostToken()
+	now := time.Now().UTC()
+	rm := &room.Room{RoomCode: fmt.Sprintf("NEW%d", m.created), HostTokenHash: room.HashToken(token), CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	normalize(rm)
+	m.rooms[rm.RoomCode] = rm
+	return rm.Clone(), token, nil
+}
+
+func (m *memSessions) SetHostTokenHash(_ context.Context, code, hash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rm, ok := m.rooms[code]
+	if !ok {
+		return room.ErrNotFound
+	}
+	rm.HostTokenHash = hash
+	return nil
+}
+
+func TestClaimHostRotatesTokenThroughLoadedRoom(t *testing.T) {
+	e := newEnv(t)
+	ss := &memSessions{memStore: e.store}
+	sessions := NewSessions(e.hub, ss)
+	ctx := context.Background()
+
+	code, err := sessions.ActiveCode(ctx)
+	if err != nil || code != testCode {
+		t.Fatalf("active = %q %v", code, err)
+	}
+	h := e.host() // room is loaded; the actor holds the hash in memory
+	code, token, err := sessions.ClaimHost(ctx)
+	if err != nil || code != testCode || token == e.token {
+		t.Fatalf("claim = %q %q %v", code, token, err)
+	}
+	// The already-connected host keeps working; new joins need the new token.
+	h.send(TypeHostPause, struct{}{}, "")
+	h.expectNo(TypeError, 100*time.Millisecond)
+	old := e.dialRaw("old")
+	old.send(TypeJoinRoom, JoinPayload{GuestID: "guest-old-0000", HostToken: e.token}, "")
+	old.expectError(CodeInvalidHostToken)
+	fresh := e.join("fresh", token)
+	if fresh.publicID == "" {
+		t.Fatal("new token rejected")
+	}
+	eventually(t, "rotated hash persisted by the actor", func() bool {
+		s := e.store.snapshot(testCode)
+		return s != nil && room.VerifyToken(token, s.HostTokenHash)
+	})
+
+	// Not loaded: rotation goes straight to the store.
+	_ = h.conn.Close()
+	_ = fresh.conn.Close()
+	eventually(t, "room unloaded", func() bool { return e.hub.ActiveRooms() == 0 })
+	_, token2, err := sessions.ClaimHost(ctx)
+	if err != nil || !room.VerifyToken(token2, e.store.snapshot(testCode).HostTokenHash) {
+		t.Fatalf("unloaded rotation failed: %v", err)
+	}
+
+	// No active party: ClaimHost creates one.
+	_ = e.store.Delete(ctx, testCode)
+	code, _, err = sessions.ClaimHost(ctx)
+	if err != nil || code != "NEW1" {
+		t.Fatalf("create on claim = %q %v", code, err)
+	}
+}
+
+func TestPlaybackTimeline(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("s1", hasTitles("Song s1"))
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := g.expectNowPlaying("s1 starts at 0", func(p NowPlayingPayload) bool { return p.Item != nil })
+	if np.PositionMs > 500 || np.Paused || np.ServerTime == 0 {
+		t.Fatalf("new song timeline = %+v", np)
+	}
+	id := np.Item.ID
+
+	// Host reports a seek to 30s: guests get the new anchor.
+	h.send(TypeHostPlayback, PlaybackPayload{ItemID: id, State: "playing", PositionMs: 30000}, "")
+	np = g.expectNowPlaying("anchor 30s", func(p NowPlayingPayload) bool { return p.PositionMs >= 30000 })
+	if np.PositionMs > 31000 || np.Paused {
+		t.Fatalf("anchor = %+v", np)
+	}
+	// A heartbeat matching the prediction is not rebroadcast.
+	time.Sleep(100 * time.Millisecond)
+	h.send(TypeHostPlayback, PlaybackPayload{ItemID: id, State: "playing", PositionMs: 30100}, "")
+	g.expectNo(TypeNowPlaying, 200*time.Millisecond)
+
+	// Pause freezes the position.
+	h.send(TypeHostPlayback, PlaybackPayload{ItemID: id, State: "paused", PositionMs: 31000}, "")
+	np = g.expectNowPlaying("paused", func(p NowPlayingPayload) bool { return p.Paused })
+	if np.PositionMs != 31000 {
+		t.Fatalf("paused position = %d", np.PositionMs)
+	}
+	time.Sleep(150 * time.Millisecond)
+	late := e.join("bob", "") // a late joiner sees the frozen position
+	var snap NowPlayingPayload
+	late.expectPayload(TypeNowPlaying, &snap)
+	if !snap.Paused || snap.PositionMs != 31000 {
+		t.Fatalf("late joiner snapshot = %+v", snap)
+	}
+
+	// host_resume (old message) keeps the position and resumes the clock.
+	h.send(TypeHostResume, struct{}{}, "")
+	np = g.expectNowPlaying("resumed", func(p NowPlayingPayload) bool { return !p.Paused })
+	if np.PositionMs < 31000 || np.PositionMs > 31500 {
+		t.Fatalf("resumed position = %d", np.PositionMs)
+	}
+
+	// Stale reports (another item) resync the host only; guests can't send it.
+	h.send(TypeHostPlayback, PlaybackPayload{ItemID: "old", State: "playing", PositionMs: 5}, "")
+	h.expectNowPlaying("host resync", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.ID == id })
+	g.expectNo(TypeNowPlaying, 150*time.Millisecond)
+	g.send(TypeHostPlayback, PlaybackPayload{ItemID: id, State: "paused"}, "")
+	g.expectError(CodeNotHost)
 }

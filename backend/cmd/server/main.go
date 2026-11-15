@@ -58,15 +58,20 @@ func run() error {
 
 	searchClient := search.NewClient(cfg.SearchServiceURL, cfg.SearchTimeout, search.NewCache(cfg.SearchCacheTTL, cfg.SearchCacheMax))
 	rooms := room.NewRepository(db, cfg.RoomTTL)
-	wsHub := hub.New(rooms, searchClient, hub.Options{
+	hubOpts := hub.Options{
 		RoomTTL:        cfg.RoomTTL,
 		HostGrace:      cfg.HostGrace,
 		IdleUnload:     cfg.RoomIdleUnload,
 		MaxClients:     cfg.MaxClientsPerRoom,
-		AutoplayBatch:  cfg.AutoplayBatch,
+		AutoplayTarget: cfg.AutoplayTarget,
 		AllowedOrigins: cfg.AllowedOrigins,
 		Logger:         logger,
-	})
+	}
+	if cfg.CatalogEnforce {
+		hubOpts.Catalog = searchClient
+	}
+	wsHub := hub.New(rooms, searchClient, hubOpts)
+	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	var static http.Handler
 	if cfg.StaticDir != "" {
 		if static, err = api.StaticHandler(cfg.StaticDir); err != nil {
@@ -81,6 +86,7 @@ func run() error {
 		Rooms:         rooms,
 		WS:            wsHub.Handler(),
 		Static:        static,
+		Sessions:      hub.NewSessions(wsHub, rooms),
 		PublicURL:     cfg.PublicURL,
 		HostOnlyRooms: cfg.HostOnlyRooms,
 		Search:        searchClient,

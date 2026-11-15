@@ -32,6 +32,7 @@ type (
 		msg []byte
 	}
 	cmdRadio struct {
+		seed  string
 		songs []room.Song
 		err   error
 	}
@@ -57,6 +58,7 @@ type RoomHub struct {
 
 	refilling     bool
 	refillRetryAt time.Time
+	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
 
 	persist *persister
 	cmds    chan any
@@ -151,6 +153,10 @@ func (rh *RoomHub) handle(cmd any) bool {
 		}
 	case cmdRadio:
 		rh.handleRadio(c)
+	case cmdRotateToken:
+		rh.room.HostTokenHash = c.hash
+		rh.persistNow()
+		c.reply <- struct{}{}
 	case cmdStop:
 		rh.stop(websocket.CloseGoingAway, "server restarting")
 		return true
@@ -231,7 +237,8 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 	isHostMsg := false
 	switch env.Type {
 	case TypeSongError, TypeHostPopNext, TypeHostSkip, TypeHostRemoveSong, TypeHostPause, TypeHostResume,
-		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom, TypeHostMoveSong, TypeHostUnpinSong, TypeHostSongLimit:
+		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom, TypeHostMoveSong, TypeHostUnpinSong, TypeHostSongLimit,
+		TypeHostPlayback:
 		isHostMsg = true
 	}
 	if isHostMsg && !c.isHost {
@@ -248,6 +255,15 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		var p AddSongPayload
 		if !decode(&p) {
 			return false
+		}
+		if opts.Catalog != nil {
+			// Only YouTube Music catalog songs, with the server's own metadata (not the client's).
+			s, ok := opts.Catalog.Lookup(p.Song.VideoID)
+			if !ok {
+				fail(room.CodeInvalidSong, "pick a song from the search")
+				return false
+			}
+			p.Song = s
 		}
 		if err := r.AddSong(actor, p.Song, now, opts.NewID); err != nil {
 			failErr(err)
@@ -276,7 +292,7 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			rh.sendTo(c, rh.nowPlayingMsg(c))
 			return false
 		}
-		r.Advance(false)
+		rh.advance(false)
 		queueChanged, nowChanged = true, true
 
 	case TypeSongError:
@@ -288,7 +304,7 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			rh.sendTo(c, rh.nowPlayingMsg(c))
 			return false
 		}
-		failed := r.Advance(true)
+		failed := rh.advance(true)
 		rh.log.Info("song unplayable", "videoId", failed.Song.VideoID, "errorCode", p.ErrorCode)
 		if failed.AddedBy != nil {
 			msg := errorMsg(CodeSongUnplayable, fmt.Sprintf("%q can't be played here (the owner blocks embedding), so it was skipped", failed.Song.Title), "")
@@ -316,7 +332,25 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		if r.Paused == paused {
 			return false
 		}
-		r.Paused = paused
+		r.SetPosition(r.Position(now), now, paused)
+		nowChanged = true
+
+	case TypeHostPlayback:
+		var p PlaybackPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.NowPlaying == nil || r.NowPlaying.ID != p.ItemID || (p.State != "playing" && p.State != "paused") {
+			rh.sendTo(c, rh.nowPlayingMsg(c)) // stale report: resync the host
+			return false
+		}
+		paused := p.State == "paused"
+		drift := r.Position(now) - p.PositionMs
+		changed := paused != r.Paused || drift > TimelineTolerance.Milliseconds() || -drift > TimelineTolerance.Milliseconds()
+		r.SetPosition(p.PositionMs, now, paused)
+		if !changed {
+			return false // heartbeat matches the prediction: nothing to tell guests
+		}
 		nowChanged = true
 
 	case TypeHostBanGuest:
@@ -415,23 +449,23 @@ func (rh *RoomHub) isCurrent(itemID string) bool {
 	return rh.room.NowPlaying.ID == itemID
 }
 
-// maybeRefill starts an autoplay radio fetch when the queue is empty and nothing is in flight.
+// maybeRefill tops the queue up to AutoplayTarget songs with autoplay radio (one fetch at a time).
 func (rh *RoomHub) maybeRefill() {
 	r := rh.room
-	if rh.h.radio == nil || rh.refilling || len(r.Queue) > 0 {
+	if rh.h.radio == nil || rh.refilling || len(r.Queue) >= rh.h.opts.AutoplayTarget {
 		return
 	}
 	seed := r.RadioSeed()
-	if seed == "" || rh.h.opts.Now().Before(rh.refillRetryAt) {
+	if seed == "" || seed == rh.exhaustedSeed || rh.h.opts.Now().Before(rh.refillRetryAt) {
 		return
 	}
 	rh.refilling = true
-	radio, limit, ctx := rh.h.radio, rh.h.opts.AutoplayBatch*2, rh.ctx
+	radio, ctx := rh.h.radio, rh.ctx
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		songs, err := radio.Radio(ctx, seed, limit)
-		rh.post(cmdRadio{songs: songs, err: err})
+		songs, err := radio.Radio(ctx, seed, RadioLimit)
+		rh.post(cmdRadio{seed: seed, songs: songs, err: err})
 	}()
 }
 
@@ -444,15 +478,18 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 		rh.refillRetryAt = now.Add(opts.RefillBackoff)
 		return
 	}
-	added := rh.room.AddAutoplay(res.songs, now, opts.NewID, opts.AutoplayBatch)
+	added := rh.room.AddAutoplay(res.songs, now, opts.NewID, max(0, opts.AutoplayTarget-len(rh.room.Queue)))
 	if added == 0 {
+		// Same seed would return the same tracks: wait until the seed changes (next song).
+		rh.exhaustedSeed = res.seed
 		rh.refillRetryAt = now.Add(opts.RefillBackoff)
 		return
 	}
-	rh.log.Info("autoplay refilled", "added", added)
+	rh.log.Info("autoplay refilled", "added", added, "queue", len(rh.room.Queue))
 	nowChanged := false
-	if rh.room.NowPlaying == nil {
-		rh.room.Advance(false) // nothing was playing: start the first autoplay song
+	// The queue ran dry mid-party (something played before): start the first autoplay song.
+	if rh.room.NowPlaying == nil && rh.room.LastPlayedVideoID != "" {
+		rh.advance(false)
 		nowChanged = true
 	}
 	rh.persistNow()
@@ -472,8 +509,19 @@ func (rh *RoomHub) queueMsg(viewer *Client) []byte {
 	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit})
 }
 
+// advance starts the next song and resets the timeline to 0 (playing).
+func (rh *RoomHub) advance(currentFailed bool) *room.QueueItem {
+	prev := rh.room.Advance(currentFailed)
+	rh.room.SetPosition(0, rh.h.opts.Now(), false)
+	return prev
+}
+
+// TimelineTolerance: host heartbeats closer than this to the predicted position aren't rebroadcast.
+const TimelineTolerance = 750 * time.Millisecond
+
 func (rh *RoomHub) nowPlayingMsg(viewer *Client) []byte {
-	p := NowPlayingPayload{Paused: rh.room.Paused}
+	now := rh.h.opts.Now()
+	p := NowPlayingPayload{Paused: rh.room.Paused, PositionMs: rh.room.Position(now), ServerTime: now.UnixMilli()}
 	if np := rh.room.NowPlaying; np != nil {
 		d := toDTO(rh.code, np, viewer.guestID)
 		p.Item = &d

@@ -28,6 +28,7 @@ const (
 	TypeHostMoveSong   = "host_move_song"
 	TypeHostUnpinSong  = "host_unpin_song"
 	TypeHostSongLimit  = "host_set_song_limit"
+	TypeHostPlayback   = "host_playback"
 )
 
 // Server -> client message types.
@@ -124,6 +125,13 @@ type MovePayload struct {
 	ToIndex int    `json:"toIndex"`
 }
 
+// PlaybackPayload is the host player's timeline report (state changes + a heartbeat while playing).
+type PlaybackPayload struct {
+	ItemID     string `json:"itemId"`
+	State      string `json:"state"` // "playing" | "paused"
+	PositionMs int64  `json:"positionMs"`
+}
+
 type SongLimitPayload struct {
 	Limit int `json:"limit"` // 0 = unlimited
 }
@@ -161,8 +169,10 @@ type QueueUpdatedPayload struct {
 }
 
 type NowPlayingPayload struct {
-	Item   *QueueItemDTO `json:"item"`
-	Paused bool          `json:"paused"`
+	Item       *QueueItemDTO `json:"item"`
+	Paused     bool          `json:"paused"`
+	PositionMs int64         `json:"positionMs"` // playback position at ServerTime
+	ServerTime int64         `json:"serverTime"` // unix ms when this message was built
 }
 
 type HostStatusPayload struct {

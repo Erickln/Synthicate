@@ -22,6 +22,15 @@ type Store interface {
 	Delete(ctx context.Context, code string) error
 }
 
+// Catalog looks up songs the server itself got from YouTube Music search/radio
+// (implemented by search.Client). Used to accept only catalog songs, with trusted metadata.
+type Catalog interface {
+	Lookup(videoID string) (room.Song, bool)
+}
+
+// RadioLimit is how many related tracks to request per refill (many get de-duplicated away).
+const RadioLimit = 25
+
 // Radio fetches related tracks for autoplay (implemented by search.Client).
 type Radio interface {
 	Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error)
@@ -34,7 +43,8 @@ type Options struct {
 	ExpiryCheck    time.Duration // how often a loaded room checks its own expiry
 	RefillBackoff  time.Duration // wait after a failed/empty radio refill before retrying
 	MaxClients     int
-	AutoplayBatch  int
+	AutoplayTarget int      // keep about this many songs queued: autoplay radio tops the queue up to it
+	Catalog        Catalog  // if set, add_song only accepts songs the server got from YouTube Music
 	AllowedOrigins []string // empty: Origin host must equal the request Host
 	Logger         *slog.Logger
 	Now            func() time.Time
@@ -60,8 +70,8 @@ func (o *Options) defaults() {
 	if o.MaxClients <= 0 {
 		o.MaxClients = 100
 	}
-	if o.AutoplayBatch <= 0 {
-		o.AutoplayBatch = 5
+	if o.AutoplayTarget <= 0 {
+		o.AutoplayTarget = 10
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()

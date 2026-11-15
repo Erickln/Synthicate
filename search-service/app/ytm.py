@@ -52,13 +52,29 @@ def join_artists(artists: Any) -> str:
     return ", ".join(names)
 
 
-def to_song(raw: Any) -> Song | None:
-    """Convert one raw track dict. Returns None when required fields are missing."""
+# YouTube Music catalog types we accept: official audio tracks and official music videos.
+# User uploads (UGC), podcasts and everything else are dropped.
+KIND_BY_VIDEO_TYPE = {"MUSIC_VIDEO_TYPE_ATV": "song", "MUSIC_VIDEO_TYPE_OMV": "video"}
+
+
+def kind_of(raw: dict, default: str | None) -> str | None:
+    vt = raw.get("videoType")
+    if vt is None:
+        return default
+    return KIND_BY_VIDEO_TYPE.get(vt)
+
+
+def to_song(raw: Any, default_kind: str | None = None) -> Song | None:
+    """Convert one raw track dict. Returns None when required fields are missing or the track is
+    not a YouTube Music song / official video. `default_kind` applies when videoType is absent."""
     if not isinstance(raw, dict):
         return None
     video_id = raw.get("videoId")
     title = raw.get("title")
     if not video_id or not title:
+        return None
+    kind = kind_of(raw, default_kind)
+    if kind is None:
         return None
     duration = parse_duration(raw.get("duration_seconds"))
     if duration is None:
@@ -71,6 +87,7 @@ def to_song(raw: Any) -> Song | None:
         artist=join_artists(raw.get("artists")),
         thumbnail=pick_thumbnail(raw.get("thumbnails") or raw.get("thumbnail")),
         duration_seconds=duration,
+        kind=kind,
     )
 
 
@@ -80,12 +97,13 @@ def normalize(
     max_seconds: int,
     limit: int,
     exclude: set[str] | None = None,
+    default_kind: str | None = None,
 ) -> list[Song]:
     """Convert, drop unusable or too-long tracks, de-duplicate by videoId, and cap at `limit`."""
     seen: set[str] = set(exclude or ())
     out: list[Song] = []
     for raw in items:
-        song = to_song(raw)
+        song = to_song(raw, default_kind)
         if song is None or song.duration_seconds > max_seconds or song.video_id in seen:
             continue
         seen.add(song.video_id)

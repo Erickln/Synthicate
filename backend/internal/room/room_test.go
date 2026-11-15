@@ -197,3 +197,37 @@ func TestRepositorySaveAndDelete(t *testing.T) {
 		t.Errorf("second delete: %v", err)
 	}
 }
+
+func TestRepositoryFindActiveAndSetHostToken(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if _, err := repo.FindActive(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty: %v", err)
+	}
+	base := time.Now().UTC()
+	repo.now = func() time.Time { return base }
+	older, _, _ := repo.Create(ctx)
+	repo.now = func() time.Time { return base.Add(time.Minute) }
+	newer, _, _ := repo.Create(ctx)
+	got, err := repo.FindActive(ctx)
+	if err != nil || got.RoomCode != newer.RoomCode {
+		t.Fatalf("newest = %v %v (older %s)", got, err, older.RoomCode)
+	}
+	// Expired rooms don't count.
+	repo.now = func() time.Time { return base.Add(13 * time.Hour) }
+	if _, err := repo.FindActive(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired: %v", err)
+	}
+	repo.now = func() time.Time { return base.Add(time.Minute) }
+	tok := NewHostToken()
+	if err := repo.SetHostTokenHash(ctx, newer.RoomCode, HashToken(tok)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = repo.GetByCode(ctx, newer.RoomCode)
+	if !VerifyToken(tok, got.HostTokenHash) {
+		t.Fatal("hash not updated")
+	}
+	if err := repo.SetHostTokenHash(ctx, "ZZZZ", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing room: %v", err)
+	}
+}

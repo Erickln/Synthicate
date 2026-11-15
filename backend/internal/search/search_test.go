@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Erickln/DemocraJam/backend/internal/room"
 )
 
 const songsJSON = `[{"videoId":"aaaaaaaaaaa","title":"Get Lucky","artist":"Daft Punk","thumbnail":"t.jpg","durationSeconds":369}]`
@@ -173,5 +175,47 @@ func TestCacheEvictsAtCapacity(t *testing.T) {
 	}
 	if _, ok := c.Get("c"); !ok {
 		t.Error("newest entry missing")
+	}
+}
+
+func TestCatalogRecordsSearchAndRadio(t *testing.T) {
+	f := newFake(t, okHandler)
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	if _, ok := c.Lookup("aaaaaaaaaaa"); ok {
+		t.Fatal("catalog should start empty")
+	}
+	if _, err := c.Search(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	s, ok := c.Lookup("aaaaaaaaaaa")
+	if !ok || s.Title != "Get Lucky" || s.DurationSeconds != 369 {
+		t.Fatalf("lookup after search = %+v %v", s, ok)
+	}
+	// Cache hits also refresh the catalog; radio results are recorded too.
+	c2 := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	if _, err := c2.Radio(context.Background(), "seedseedsee", 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c2.Lookup("aaaaaaaaaaa"); !ok {
+		t.Fatal("radio results not recorded")
+	}
+}
+
+func TestCatalogExpiryAndCap(t *testing.T) {
+	cat := NewCatalog(time.Minute, 2)
+	now := time.Now()
+	cat.now = func() time.Time { return now }
+	cat.Record([]room.Song{{VideoID: "a"}, {VideoID: "b"}})
+	now = now.Add(time.Second)
+	cat.Record([]room.Song{{VideoID: "c"}}) // over the cap: oldest goes
+	if _, ok := cat.Lookup("a"); ok {
+		t.Error("oldest entry should be evicted")
+	}
+	if _, ok := cat.Lookup("c"); !ok {
+		t.Error("newest entry missing")
+	}
+	now = now.Add(2 * time.Minute)
+	if _, ok := cat.Lookup("c"); ok {
+		t.Error("expired entry still found")
 	}
 }

@@ -12,6 +12,7 @@ class Song(CamelModel):
     artist: str
     thumbnail: str
     duration_seconds: int
+    kind: str  # "song" (YouTube Music audio track) | "video" (official music video)
 
 
 class ErrorDetail(BaseModel):

@@ -6,6 +6,7 @@ import type { QueueItem } from '../../types/ws'
 import { ConnectionPill } from '../common'
 import { AlertIcon, LockIcon, PauseIcon, PencilIcon, PlayIcon } from '../icons'
 import { HostBadges } from './QueueList'
+import { KindBadge } from '../media'
 
 export function NicknamePrompt({
   initial,
@@ -55,19 +56,19 @@ export function NicknamePrompt({
 }
 
 export function GuestHeader({
-  code,
   status,
   nickname,
   onRename,
 }: {
-  code: string
   status: ConnStatus
   nickname: string
   onRename: () => void
 }) {
   return (
     <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-line bg-bg/90 px-4 py-3 backdrop-blur" data-testid="guest-header">
-      <span className="font-mono text-xl font-black tracking-[0.2em]">{code}</span>
+      <span className="text-xl font-black tracking-tight">
+        Democra<span className="text-accent">Jam</span>
+      </span>
       <ConnectionPill status={status} />
       <button onClick={onRename} className="ml-auto flex min-h-11 max-w-[45%] items-center gap-2 rounded-xl px-3 text-sm text-muted hover:bg-surface-2" title={t.guest.changeName} data-testid="change-name">
         <span className="truncate">{nickname || t.guest.anonymousYou}</span>
@@ -97,20 +98,24 @@ export function Banners({ hostAway, locked }: { hostAway: boolean; locked: boole
   )
 }
 
-export function NowPlayingCard({ item, paused, queued }: { item: QueueItem | null; paused: boolean; queued: number }) {
+export function NowPlayingCard({ item, paused, queued, compact }: { item: QueueItem | null; paused: boolean; queued: number; compact?: boolean }) {
   return (
-    <section className="flex items-center gap-4 rounded-2xl bg-surface p-4" data-testid="guest-now-playing">
-      {item?.song.thumbnail ? (
-        <img src={item.song.thumbnail} alt="" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
-      ) : (
-        <div className="h-16 w-16 shrink-0 rounded-lg bg-surface-2" />
-      )}
+    <section className="flex items-center gap-4 px-1" data-testid="guest-now-playing">
+      {!compact &&
+        (item?.song.thumbnail ? (
+          <img src={item.song.thumbnail} alt="" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
+        ) : (
+          <div className="h-16 w-16 shrink-0 rounded-lg bg-surface-2" />
+        ))}
       <div className="min-w-0 flex-1">
         <p className="text-xs font-semibold uppercase tracking-widest text-accent">{t.guest.nowPlaying}</p>
         {item ? (
           <>
-            <p className="truncate text-lg font-bold" data-testid="guest-now-title">
-              {item.song.title}
+            <p className="flex items-center gap-2 truncate text-lg font-bold">
+              <span className="truncate" data-testid="guest-now-title">
+                {item.song.title}
+              </span>
+              <KindBadge song={item.song} />
             </p>
             <p className="truncate text-sm text-muted">
               {item.song.artist} ·{' '}

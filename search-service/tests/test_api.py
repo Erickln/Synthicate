@@ -9,6 +9,7 @@ from app.main import app, get_ytm
 SEARCH_RESULTS = [
     {
         "videoId": "aaaaaaaaaaa",
+        "videoType": "MUSIC_VIDEO_TYPE_ATV",
         "title": "Get Lucky",
         "artists": [{"name": "Daft Punk"}, {"name": "Pharrell Williams"}],
         "thumbnails": [{"url": "s.jpg", "width": 60}, {"url": "l.jpg", "width": 544}],
@@ -27,22 +28,32 @@ SEARCH_RESULTS = [
     {"videoId": "ccccccccccc", "title": "No duration"},
 ]
 
+VIDEO_RESULTS = [
+    {"videoId": "vvvvvvvvvvv", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "Get Lucky (Official Video)",
+     "artists": [{"name": "Daft Punk"}], "thumbnails": [{"url": "v.jpg", "width": 400}], "duration": "4:08"},
+    {"videoId": "uuuuuuuuuuu", "videoType": "MUSIC_VIDEO_TYPE_UGC", "title": "fan cover",
+     "artists": [{"name": "someone"}], "thumbnails": [], "duration": "3:00"},
+    {"videoId": "aaaaaaaaaaa", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "duplicate of the song",
+     "artists": [], "thumbnails": [], "duration": "6:09"},
+]
+
 SEED = "seedseedsee"
 RADIO_RESULT = {
     "tracks": [
-        {"videoId": SEED, "title": "Seed", "artists": [{"name": "X"}], "length": "3:00", "thumbnail": []},
-        {"videoId": "r1r1r1r1r1r", "title": "R1", "artists": [{"name": "Y"}], "length": "4:00",
+        {"videoId": SEED, "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "Seed", "artists": [{"name": "X"}], "length": "3:00", "thumbnail": []},
+        {"videoId": "r1r1r1r1r1r", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "R1", "artists": [{"name": "Y"}], "length": "4:00",
          "thumbnail": [{"url": "r1.jpg", "width": 120}]},
-        {"videoId": "r2r2r2r2r2r", "title": "R2", "artists": [{"name": "Z"}], "length": "15:00", "thumbnail": []},
-        {"videoId": "r3r3r3r3r3r", "title": "R3", "artists": [], "length": "2:30", "thumbnail": []},
-        {"videoId": "r4r4r4r4r4r", "title": "R4", "artists": [], "length": "2:30", "thumbnail": []},
+        {"videoId": "r2r2r2r2r2r", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "R2", "artists": [{"name": "Z"}], "length": "15:00", "thumbnail": []},
+        {"videoId": "r3r3r3r3r3r", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "R3", "artists": [], "length": "2:30", "thumbnail": []},
+        {"videoId": "r4r4r4r4r4r", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "R4", "artists": [], "length": "2:30", "thumbnail": []},
     ]
 }
 
 
 class FakeYTMusic:
-    def __init__(self, *, fail: bool = False, delay: float = 0.0):
+    def __init__(self, *, fail: bool = False, delay: float = 0.0, fail_videos_only: bool = False):
         self.fail = fail
+        self.fail_videos_only = fail_videos_only
         self.delay = delay
         self.calls: list[tuple] = []
 
@@ -54,8 +65,10 @@ class FakeYTMusic:
 
     def search(self, query, filter=None, limit=20):
         self.calls.append(("search", query, filter, limit))
+        if filter == "videos" and self.fail_videos_only:
+            raise RuntimeError("videos down")
         self._maybe_fail()
-        return SEARCH_RESULTS
+        return VIDEO_RESULTS if filter == "videos" else SEARCH_RESULTS
 
     def get_watch_playlist(self, videoId=None, radio=False, limit=25):
         self.calls.append(("radio", videoId, radio, limit))
@@ -99,15 +112,31 @@ def test_search_maps_and_filters(make_client):
             "artist": "Daft Punk, Pharrell Williams",
             "thumbnail": "l.jpg",
             "durationSeconds": 369,
-        }
+            "kind": "song",
+        },
+        {
+            "videoId": "vvvvvvvvvvv",
+            "title": "Get Lucky (Official Video)",
+            "artist": "Daft Punk",
+            "thumbnail": "v.jpg",
+            "durationSeconds": 248,
+            "kind": "video",
+        },
     ]
-    assert fake.calls == [("search", "daft punk", "songs", 20)]
+    # Songs and official videos are both searched; user uploads and duplicates are dropped.
+    assert sorted(c[2] for c in fake.calls) == ["songs", "videos"]
+
+
+def test_search_survives_videos_failure(make_client):
+    resp = make_client(FakeYTMusic(fail_videos_only=True)).get("/search", params={"q": "x"})
+    assert resp.status_code == 200
+    assert [s["kind"] for s in resp.json()] == ["song"]
 
 
 def test_search_custom_limit(make_client):
     fake = FakeYTMusic()
     make_client(fake).get("/search", params={"q": "x", "limit": 5})
-    assert fake.calls[0][3] == 5
+    assert ("search", "x", "songs", 5) in fake.calls
 
 
 @pytest.mark.parametrize("q", [None, "", "   "])
@@ -146,12 +175,14 @@ def test_radio_excludes_seed_and_filters(make_client):
         "artist": "Y",
         "thumbnail": "r1.jpg",
         "durationSeconds": 240,
+        "kind": "song",
     }
     assert fake.calls == [("radio", SEED, True, 11)]
+    assert resp.json()[-1]["kind"] == "video"  # R4 is an official music video
 
 
 def test_radio_respects_limit(make_client):
-    resp = make_client(FakeYTMusic()).get("/radio", params={"videoId": SEED, "limit": 2})
+    resp = make_client(FakeYTMusic()).get("/radio", params={"videoId": SEED, "videoType": "MUSIC_VIDEO_TYPE_ATV", "limit": 2})
     assert [s["videoId"] for s in resp.json()] == ["r1r1r1r1r1r", "r3r3r3r3r3r"]
 
 

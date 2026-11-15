@@ -50,3 +50,12 @@ export const StarIcon = ({ className }: P) => (
 export const GripIcon = ({ className }: P) => (
   <svg {...base(className)}><circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" /></svg>
 )
+export const SpeakerIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M11 5.1a1 1 0 0 0-1.64-.77L5.6 7.5H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.6l3.76 3.17A1 1 0 0 0 11 18.9V5.1Zm4.54 2.4a1 1 0 0 0-.08 1.41 4.6 4.6 0 0 1 0 6.18 1 1 0 1 0 1.49 1.33 6.6 6.6 0 0 0 0-8.84 1 1 0 0 0-1.41-.08Z" /></svg>
+)
+export const MuteIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M11 5.1a1 1 0 0 0-1.64-.77L5.6 7.5H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.6l3.76 3.17A1 1 0 0 0 11 18.9V5.1Zm5.7 3.2a1 1 0 0 0-1.4 1.4L17.6 12l-2.3 2.3a1 1 0 1 0 1.4 1.4L19 13.4l2.3 2.3a1 1 0 0 0 1.4-1.4L20.4 12l2.3-2.3a1 1 0 0 0-1.4-1.4L19 10.6l-2.3-2.3Z" /></svg>
+)
+export const QrIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M3 3h8v8H3V3Zm2 2v4h4V5H5Zm8-2h8v8h-8V3Zm2 2v4h4V5h-4ZM3 13h8v8H3v-8Zm2 2v4h4v-4H5Zm8-2h2v2h-2v-2Zm2 2h2v2h-2v-2Zm2-2h4v2h-4v-2Zm2 2h2v4h-2v-4Zm-6 2h2v4h-2v-4Zm2 2h4v2h-4v-2Z" /></svg>
+)

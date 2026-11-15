@@ -20,6 +20,9 @@ export const en = {
   host: {
     joinTitle: 'Join the party',
     scanHint: 'Scan or open',
+    soundBanner: 'Click anywhere for sound',
+    showQr: 'Show QR',
+    hideQr: 'Hide QR',
     upNext: 'Up next',
     emptyQueue: 'The queue is empty. Scan the code and add a song!',
     nothingPlaying: 'Nothing playing yet',
@@ -45,7 +48,7 @@ export const en = {
       hide: 'Hide controls',
       remove: 'Remove',
       ban: 'Ban',
-      shortcuts: 'A add · S skip · P pause · L lock · H hide controls',
+      shortcuts: 'A add · S skip · P pause · L lock · Q QR code · H hide controls',
       addSong: 'Add song',
       songLimit: 'Songs per person',
       unlimited: '∞',
@@ -64,8 +67,32 @@ export const en = {
     cancel: 'Cancel',
   },
 
-  join: {
-    roomCode: (code: string) => `Room ${code}`,
+  session: {
+    waitingTitle: 'Waiting for the party to start',
+    waitingHint: 'The host hasn’t started yet. This page joins automatically.',
+    autoRejoin: 'You’ll join the next party automatically.',
+    claiming: 'Starting the party…',
+    claimFailed: 'Couldn’t start the party. Is the server running?',
+    retry: 'Try again',
+    newParty: 'Start a new party',
+  },
+
+  media: {
+    song: 'Song',
+    video: 'Video',
+    mute: 'Mute this device',
+    unmute: 'Unmute this device',
+    volume: 'Volume on this device',
+  },
+
+  listen: {
+    stop: 'Do not listen on this device',
+    start: 'Listen on this device',
+    tapToStart: 'Tap to start listening',
+    loading: 'Starting the music on this device…',
+    paused: 'Paused by the host',
+    ad: 'An ad is playing on this device. You’ll rejoin the song right after it.',
+    error: 'This song can’t play on this device. The party continues; you’ll hear the next song.',
   },
 
   guest: {

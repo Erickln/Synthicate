@@ -20,6 +20,9 @@ export interface RoomData {
   songLimit: number
   nowPlaying: QueueItem | null
   paused: boolean
+  /** Playback timeline of nowPlaying: position at `receivedAt` (local clock, ms). */
+  positionMs: number
+  receivedAt: number
   hostConnected: boolean
   end: EndReason | null
   /** True once the first snapshot arrived (avoid flashing "empty queue" while connecting). */
@@ -41,6 +44,8 @@ export const initialRoomData: RoomData = {
   songLimit: 0,
   nowPlaying: null,
   paused: false,
+  positionMs: 0,
+  receivedAt: 0,
   hostConnected: false,
   end: null,
   synced: false,
@@ -51,7 +56,7 @@ export const initialRoomData: RoomData = {
 export const errorText = (code: string): string => (t.errors as Record<string, string>)[code] ?? t.errors.internal_error
 
 /** Pure reducer: how a server message changes room data (plus an optional toast). */
-export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg: ServerMessage): { patch: Partial<RoomData>; toast?: Omit<Toast, 'id'> } {
+export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg: ServerMessage, now: number = Date.now()): { patch: Partial<RoomData>; toast?: Omit<Toast, 'id'> } {
   switch (msg.type) {
     case 'joined':
       return { patch: { role: msg.payload.role, publicId: msg.payload.publicId, code: msg.payload.code, end: null } }
@@ -62,6 +67,8 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
         patch: {
           nowPlaying: msg.payload.item,
           paused: msg.payload.paused,
+          positionMs: msg.payload.positionMs ?? 0,
+          receivedAt: now,
           ...(state.snapshotHadSong === null ? { snapshotHadSong: msg.payload.item !== null } : {}),
         },
       }

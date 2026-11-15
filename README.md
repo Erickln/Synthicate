@@ -2,7 +2,7 @@
 
 DemocraJam is a collaborative music jukebox where democracy meets music. Create a room, invite your friends, and let everyone search, vote, and influence what plays next. The crowd decides the beat, one vote at a time.
 
-The host plays music from YouTube in their browser (ideal with YouTube Premium: no ads) and can stream that tab to Discord. Friends scan a QR code, search YouTube Music, add songs and vote from their phone or computer. The queue reorders live by votes.
+The host runs the party from their PC (ideal with YouTube Premium: no ads) and can stream that tab to Discord. Friends open one link (or scan the QR code), search YouTube Music, add songs and vote from their phone or computer, and by default **hear the music on their own device**, in sync with the host. The queue reorders live by votes, and autoplay keeps about 10 songs lined up.
 
 ## Run a party
 
@@ -21,16 +21,18 @@ This builds the app, starts everything, opens a temporary public link through a 
   Friends join at:  https://<random-words>.trycloudflare.com
 ```
 
-1. On the Host page, click **Start a party**, then **Start party** (this allows sound).
-2. Share that browser tab on Discord (Go Live). Friends scan the QR code on screen, or open the "Friends join at" link.
-3. Press **Ctrl-C** in the terminal to stop everything.
+1. The Host page opens and the party starts by itself. If you see **"Click anywhere for sound"**, click once: browsers require it.
+2. Friends open the **"Friends join at"** link or scan the QR code. No room code is needed. They hear the music on their own device unless they press **"Do not listen on this device"**, and each device has its own volume.
+3. Optionally share the Host tab on Discord (Go Live). Friends listening on their own device should mute the stream.
+4. Press **Ctrl-C** in the terminal to stop everything.
 
 Notes:
 - The public link is **new every time**. The QR code on the Host screen always shows the current one.
 - Rooms are saved between runs (Docker volume `democrajam-mongo`). `./scripts/party.sh --reset-data` wipes them.
 - `--no-tunnel` runs local-only. `--no-open` doesn't open the browser. Ports can be changed with `PARTY_PORT`, `PARTY_MONGO_PORT` and `PARTY_SEARCH_PORT`.
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
-- Host shortcuts: `S` skip · `P` pause · `L` lock queue · `H` hide controls for a clean stream.
+- Host shortcuts: `A` add song · `S` skip · `P` pause · `L` lock queue · `Q` show/hide QR · `H` hide controls for a clean stream.
+- Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 
 ## Development
 

@@ -13,6 +13,9 @@ set -euo pipefail
 export FRONTEND_PORT="${E2E_FRONTEND_PORT:-15173}" BACKEND_PORT="${E2E_BACKEND_PORT:-18080}"
 export SEARCH_PORT="${E2E_SEARCH_PORT:-18001}" MONGO_PORT="${E2E_MONGO_PORT:-27029}"
 export SEARCH_CTR=dj-search-e2e MONGO_CTR=dj-mongo-e2e
+# The host suite queues a fake video ID to test the "unplayable video" path, which the YouTube
+# Music catalog check would reject; that check is covered by the Go tests instead.
+export CATALOG_ENFORCE=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="$ROOT/frontend/e2e/artifacts/stack.log"

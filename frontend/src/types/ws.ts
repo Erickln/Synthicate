@@ -7,6 +7,8 @@ export interface Song {
   artist: string
   thumbnail: string
   durationSeconds: number
+  /** "song" = YouTube Music audio track, "video" = official music video. */
+  kind?: 'song' | 'video'
 }
 
 export interface PublicGuest {
@@ -45,6 +47,7 @@ export interface ClientPayloads {
   host_move_song: { itemId: string; toIndex: number }
   host_unpin_song: { itemId: string }
   host_set_song_limit: { limit: number }
+  host_playback: { itemId: string; state: 'playing' | 'paused'; positionMs: number }
 }
 
 /** Host "songs per person" choices; 0 = unlimited (the default). */
@@ -60,7 +63,8 @@ export type RoomClosedReason = 'closed_by_host' | 'expired'
 export interface ServerPayloads {
   joined: { role: Role; publicId: string; code: string }
   queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number }
-  now_playing: { item: QueueItem | null; paused: boolean }
+  /** positionMs = playback position at serverTime (unix ms). */
+  now_playing: { item: QueueItem | null; paused: boolean; positionMs: number; serverTime: number }
   host_status: { connected: boolean }
   room_closed: { reason: RoomClosedReason }
   error: { code: ErrorCode; message: string; requestId?: string }

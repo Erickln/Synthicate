@@ -4,6 +4,7 @@ import { addBlockReason, songStatus, type BlockReason } from '../../lib/guest'
 import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
 import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
+import { KindBadge } from '../media'
 
 export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
   return (
@@ -69,14 +70,17 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
       {message && <p className="px-1 py-6 text-center text-muted">{message}</p>}
       <ul className={`flex flex-col gap-2 ${search.status === 'loading' ? 'opacity-50' : ''}`}>
         {search.results.map((song) => (
-          <li key={song.videoId} className="flex items-center gap-3 rounded-xl bg-surface p-2.5" data-testid="search-result" data-title={song.title}>
+          <li key={song.videoId} className="flex items-center gap-3 rounded-xl bg-surface p-2.5" data-testid="search-result" data-title={song.title} data-kind={song.kind}>
             {song.thumbnail ? (
               <img src={song.thumbnail} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" loading="lazy" />
             ) : (
               <div className="h-12 w-12 shrink-0 rounded-md bg-surface-2" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{song.title}</p>
+              <p className="flex items-center gap-2 truncate font-semibold">
+                <span className="truncate">{song.title}</span>
+                <KindBadge song={song} />
+              </p>
               <p className="truncate text-sm text-muted">
                 {song.artist} · {formatDuration(song.durationSeconds)}
               </p>

@@ -21,6 +21,12 @@ type RoomStore interface {
 	GetByCode(ctx context.Context, code string) (*room.Room, error)
 }
 
+// SessionService is single-room mode (implemented by hub.Sessions).
+type SessionService interface {
+	ActiveCode(ctx context.Context) (string, error)
+	ClaimHost(ctx context.Context) (code, token string, err error)
+}
+
 // Searcher is the subset of search.Client used by handlers.
 type Searcher interface {
 	Search(ctx context.Context, q string) ([]room.Song, error)
@@ -33,7 +39,8 @@ type Deps struct {
 	Logger    *slog.Logger
 	WS        http.Handler // GET /ws (WebSocket hub); optional
 	Static    http.Handler // built SPA (party mode); optional
-	PublicURL string       // public base URL for join links/QR (e.g. the quick-tunnel URL); optional
+	Sessions  SessionService
+	PublicURL string // public base URL for join links/QR (e.g. the quick-tunnel URL); optional
 	// HostOnlyRooms: requests that arrived through a proxy/tunnel can't create rooms (party mode).
 	HostOnlyRooms bool
 
@@ -84,6 +91,12 @@ func NewRouter(d Deps) http.Handler {
 		r.Get("/config", s.config)
 		r.With(d.CreateLimiter.Middleware).Post("/rooms", s.createRoom)
 		r.Get("/rooms/{code}", s.getRoom)
+		if d.Sessions != nil {
+			r.Get("/session", s.getSession)
+			// Not rate-limited: a claim creates at most one party, and in party mode only this PC may
+			// claim at all. A host who refreshes a few times must never be locked out.
+			r.Post("/session/host", s.claimHost)
+		}
 		r.With(d.SearchLimiter.Middleware).Get("/search", s.search)
 	})
 	return r

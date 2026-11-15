@@ -610,3 +610,36 @@ func TestByHostFlag(t *testing.T) {
 		t.Fatalf("ByHost = %v", by)
 	}
 }
+
+func TestRadioSeedFallsBackToTopRequest(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	if r.RadioSeed() != "" {
+		t.Fatal("empty room has no seed")
+	}
+	r.AddAutoplay([]Song{song("auto")}, t0, ids, 5)
+	if r.RadioSeed() != "" {
+		t.Fatal("autoplay items are not seeds")
+	}
+	mustAdd(t, r, guest("a"), song("req"), t0, ids)
+	if r.RadioSeed() != song("req").VideoID {
+		t.Fatalf("seed = %q", r.RadioSeed())
+	}
+	r.Advance(false)
+	if r.RadioSeed() != song("req").VideoID { // now playing
+		t.Fatalf("seed = %q", r.RadioSeed())
+	}
+}
+
+func TestValidateSongKind(t *testing.T) {
+	for _, k := range []string{"", KindSong, KindVideo} {
+		s := song("x")
+		s.Kind = k
+		if err := ValidateSong(s); err != nil {
+			t.Errorf("kind %q rejected: %v", k, err)
+		}
+	}
+	s := song("x")
+	s.Kind = "podcast"
+	wantCode(t, ValidateSong(s), CodeInvalidSong)
+}

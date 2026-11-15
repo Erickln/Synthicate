@@ -1,0 +1,43 @@
+// Per-device preferences (never sent to the server). localStorage access is guarded: it can be
+// unavailable in private mode, so values fall back to defaults.
+
+function read(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function write(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** "Listen on this device" is ON unless the guest opted out. */
+export const getListenPref = (): boolean => read('dj.listen') !== '0'
+export const setListenPref = (on: boolean): void => write('dj.listen', on ? '1' : '0')
+
+export interface VolumeState {
+  level: number // 0-100
+  muted: boolean
+}
+
+export function parseVolume(raw: string | null): VolumeState {
+  try {
+    const v = JSON.parse(raw ?? '') as Partial<VolumeState>
+    const level = typeof v.level === 'number' && Number.isFinite(v.level) ? Math.round(Math.min(100, Math.max(0, v.level))) : 100
+    return { level, muted: v.muted === true }
+  } catch {
+    return { level: 100, muted: false }
+  }
+}
+
+export const getVolume = (): VolumeState => parseVolume(read('dj.volume'))
+export const setVolumePref = (v: VolumeState): void => write('dj.volume', JSON.stringify(v))
+
+export const getShowQr = (): boolean => read('dj.showQr') !== '0'
+export const setShowQr = (on: boolean): void => write('dj.showQr', on ? '1' : '0')

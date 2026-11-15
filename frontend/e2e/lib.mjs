@@ -80,16 +80,41 @@ export function trackConsole(page, sink) {
 export const appErrors = (errors) =>
   errors.filter((e) => !/youtube|doubleclick|googlevideo|ERR_BLOCKED|favicon|Failed to load resource/i.test(e))
 
-/** Creates a room from the landing page; returns its code. */
-export async function createRoom(page) {
-  await page.goto(BASE)
-  await page.click('[data-testid=create-room]')
-  await page.waitForURL(/\/host\/[A-Z0-9]{4}$/, { timeout: 10000 })
-  return (await page.textContent('[data-testid=room-code]')).trim()
+/** Ends the running party, if any (single-room mode: suites must not inherit each other's party). */
+export async function endActiveParty() {
+  const code = await activeCode()
+  if (!code) return
+  const res = await fetch(`${BASE}/api/session/host`, { method: 'POST' })
+  const { hostToken } = await res.json()
+  const p = spawn(WSCLIENT, ['-url', WS_URL, '-room', code, '-host', hostToken, '-name', 'cleanup'], { stdio: ['pipe', 'ignore', 'ignore'] })
+  p.stdin.write('close\n')
+  p.stdin.end()
+  await waitFor(async () => (await activeCode()) === null, 8000)
+  p.kill()
+}
+
+/** Opens /host (single-room mode starts the party by itself) in a fresh party; returns its code. */
+export async function startParty(page) {
+  await endActiveParty()
+  await page.goto(`${BASE}/host`)
+  await page.waitForSelector('[data-testid=host-page]', { timeout: 15000 })
+  return activeCode()
+}
+
+/** The active party's room code (GET /api/session), or null. */
+export async function activeCode() {
+  const res = await fetch(`${BASE}/api/session`)
+  return res.ok ? (await res.json()).code : null
+}
+
+/** If the browser blocked the host's sound, click once (like the host would). */
+export async function unlockHostSound(page) {
+  if ((await page.locator('[data-testid=sound-banner]').count()) > 0) await page.mouse.click(5, 5)
 }
 
 /** Drags `source` onto `target` with real mouse moves (dnd-kit listens to pointer events). */
 export async function dragTo(page, source, target) {
+  await source.scrollIntoViewIfNeeded()
   const s = await source.boundingBox()
   const t = await target.boundingBox()
   if (!s || !t) throw new Error('dragTo: element not visible')

@@ -1,6 +1,7 @@
 // Command wsclient is a dev/test client for the DemocraJam WebSocket protocol.
 //
-//	go run ./cmd/wsclient -room ABCD -nick ann                # guest
+//	go run ./cmd/wsclient -nick ann                           # guest (joins the active party)
+//	go run ./cmd/wsclient -room ABCD -nick ann                # guest of a specific room
 //	go run ./cmd/wsclient -room ABCD -host <hostToken>        # host
 //
 // It joins the room, prints every server message as a one-line summary (or raw JSON with -raw),
@@ -48,7 +49,7 @@ type state struct {
 
 func main() {
 	wsURL := flag.String("url", "ws://localhost:8080/ws", "WebSocket endpoint")
-	code := flag.String("room", "", "room code (required)")
+	code := flag.String("room", "", "room code (default: the active party, via /api/session)")
 	hostToken := flag.String("host", "", "host token (join as host)")
 	guestID := flag.String("guest", "", "guest ID (default: random)")
 	nick := flag.String("nick", "", "nickname")
@@ -56,10 +57,6 @@ func main() {
 	raw := flag.Bool("raw", false, "print raw JSON instead of summaries")
 	linger := flag.Duration("linger", 0, "after stdin ends, keep listening this long (0 = until closed)")
 	flag.Parse()
-	if *code == "" {
-		fmt.Fprintln(os.Stderr, "usage: wsclient -room CODE [-host TOKEN] [-nick NAME]")
-		os.Exit(2)
-	}
 	if *guestID == "" {
 		*guestID = "cli-" + uuid.NewString()
 	}
@@ -74,6 +71,12 @@ func main() {
 	u, err := url.Parse(*wsURL)
 	if err != nil {
 		fatal(err)
+	}
+	restBase := strings.Replace(strings.Replace(u.Scheme, "wss", "https", 1), "ws", "http", 1) + "://" + u.Host
+	if *code == "" {
+		if *code, err = activeSession(restBase); err != nil {
+			fatal(err)
+		}
 	}
 	q := u.Query()
 	q.Set("room", *code)
@@ -118,7 +121,6 @@ func main() {
 		}
 	}()
 
-	restBase := strings.Replace(strings.Replace(u.Scheme, "wss", "https", 1), "ws", "http", 1) + "://" + u.Host
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
@@ -227,6 +229,24 @@ func runCommand(line string, send func(string, any), st *state, restBase string)
 		return fmt.Errorf("unknown command %q", cmd)
 	}
 	return nil
+}
+
+func activeSession(base string) (string, error) {
+	resp, err := http.Get(base + "/api/session")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("no party is running (start one at %s/host)", base)
+	}
+	var s struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil || s.Code == "" {
+		return "", fmt.Errorf("session: HTTP %d", resp.StatusCode)
+	}
+	return s.Code, nil
 }
 
 func search(base, q string) ([]room.Song, error) {
@@ -356,7 +376,11 @@ func itemLine(it hub.QueueItemDTO) string {
 	if len(flags) > 0 {
 		f = " {" + strings.Join(flags, ",") + "}"
 	}
-	return fmt.Sprintf("%s - %s [%d votes] %s%s", it.Song.Title, it.Song.Artist, it.Votes, by, f)
+	kind := ""
+	if it.Song.Kind == room.KindVideo {
+		kind = " (video)"
+	}
+	return fmt.Sprintf("%s%s - %s [%d votes] %s%s", it.Song.Title, kind, it.Song.Artist, it.Votes, by, f)
 }
 
 func fatal(err error) {

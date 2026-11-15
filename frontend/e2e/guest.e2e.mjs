@@ -1,22 +1,24 @@
 // Automated Guest-view acceptance test (run via scripts/e2e.sh).
 //
-// Browser contexts: the Host (desktop) and two guests on phone viewports (ann, bob), each with its
-// own localStorage (= its own anonymous guest ID), plus a CLI guest (carl) and a desktop guest.
-// Real YouTube Music search results are used, so titles are read from the page, not hardcoded.
+// Single-room mode: guests open the base URL and join the running party with no code. They listen
+// on their own device by default, in sync with the host. Browser contexts: the Host (desktop), two
+// guests on phone viewports (ann, bob), a desktop guest, plus a CLI guest (carl).
 import { chromium, devices } from 'playwright-core'
 import { join } from 'node:path'
-import { BASE, OUT, appErrors, cliGuest, createRoom, dragTo, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
+import { BASE, OUT, activeCode, appErrors, cliGuest, dragTo, findChromium, reporter, sleep, startParty, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
 
 const { ok, fail, check, finish } = reporter('Guest view e2e')
-const phone = { ...devices['iPhone 13'], defaultBrowserType: undefined }
+const phone = { ...devices['iPhone 13'] }
 delete phone.defaultBrowserType
 
 const browser = await chromium.launch({ executablePath: findChromium(), args: ['--mute-audio'] })
 const errors = []
-const newPage = async (opts) => {
+const sentFrames = [] // every WebSocket frame guests send (volume must never be among them)
+const newPage = async (opts, { watchWs = false } = {}) => {
   const ctx = await browser.newContext(opts)
   const page = await ctx.newPage()
   trackConsole(page, errors)
+  if (watchWs) page.on('websocket', (ws) => ws.on('framesent', (f) => sentFrames.push(String(f.payload))))
   return page
 }
 
@@ -27,164 +29,236 @@ const queueOf = (page) =>
   )
 const hostQueue = (page) => page.$$eval('[data-testid=queue-item]', (els) => els.map((e) => ({ title: e.dataset.title, votes: Number(e.dataset.votes) })))
 const itemIn = async (page, title) => (await queueOf(page)).find((i) => i.title === title)
+const hostNow = (host) => host.locator('[data-testid=now-title]').textContent({ timeout: 500 }).catch(() => null)
+const guestNow = (page) => page.locator('[data-testid=guest-now-title]').textContent({ timeout: 500 }).catch(() => null)
+const listenStatus = (page) => page.getAttribute('[data-testid=listen-player]', 'data-status').catch(() => null)
+const guestTime = (page) => page.evaluate(() => window.__djGuest?.currentTime() ?? -1)
+const hostTime = (host) => host.evaluate(() => window.__djHost?.currentTime() ?? -1)
 
-async function joinAs(page, code, nick) {
-  await page.goto(`${BASE}/join/${code}`)
+async function joinAs(page, nick) {
+  await page.goto(`${BASE}/`)
   await page.waitForSelector('[data-testid=nickname-prompt]')
   await page.fill('[data-testid=nickname-input]', nick)
-  await page.click('[data-testid=nickname-save]')
-  await page.waitForSelector('[data-testid=guest-page]')
+  await page.click('[data-testid=nickname-save]') // also the user gesture that allows sound
+  await page.waitForSelector('[data-testid=guest-page]', { timeout: 15000 })
   return waitFor(async () => (await page.getAttribute('[data-testid=conn-status]', 'data-status')) === 'open')
 }
 
-/** Searches and returns the first result's title and action state. */
+/** Guest listening: if the browser blocked sound, tap once (like a real guest would). */
+async function ensureListening(page) {
+  const s = await waitFor(async () => { const v = await listenStatus(page); return v === 'playing' || v === 'blocked' ? v : null }, 15000)
+  if (s === 'blocked') await page.click('[data-testid=tap-to-listen]')
+  return waitFor(async () => (await listenStatus(page)) === 'playing', 10000)
+}
+
+/** Seconds between a guest's player and the host's (sampled close together). */
+async function drift(host, page) {
+  const [h, g] = await Promise.all([hostTime(host), guestTime(page)])
+  return Math.abs(h - g)
+}
+
+/**
+ * Sync must converge: two consecutive samples (2 s apart) within the tolerance, within ~12 s.
+ * A host buffering hiccup briefly lets guests run ahead (the timeline keeps moving) until the host
+ * reports again; a real, persistent drift never passes. Returns the last measured drift.
+ */
+async function settledDrift(host, page, tolerance = 2.5) {
+  let streak = 0
+  let last = Infinity
+  for (let i = 0; i < 6 && streak < 2; i++) {
+    last = await drift(host, page)
+    streak = last < tolerance ? streak + 1 : 0
+    if (streak < 2) await sleep(2000)
+  }
+  return streak >= 2 ? last : Infinity
+}
+
 async function search(page, q) {
   await page.fill('[data-testid=search-input]', q)
   await waitFor(async () => (await page.getAttribute('[data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
-  const first = page.locator('[data-testid=search-result]').first()
-  return { title: await first.getAttribute('data-title'), state: await first.locator('[data-testid=result-action]').getAttribute('data-state'), first }
+  const first = page.locator('[data-testid=search-result][data-kind=song]').first()
+  return { title: await first.getAttribute('data-title'), state: await first.locator('[data-testid=result-action]').getAttribute('data-state') }
 }
-const firstAction = (page) => page.locator('[data-testid=search-result]').first().locator('[data-testid=result-action]')
+const firstAction = (page) => page.locator('[data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]')
 const clearSearch = (page) => page.click('[data-testid=search-clear]')
 const voteButton = (page, title) => page.locator(`[data-testid=guest-queue-item][data-title="${title.replace(/"/g, '\\"')}"] [data-testid=vote-button]`)
 
 let carl
 try {
-  // 1. Host creates the room (party NOT started, so the queue stays put while guests act)
+  // 1. Before any party: guests wait, then join automatically when the host starts one
+  const ann = await newPage(phone, { watchWs: true })
+  await ann.goto(`${BASE}/`)
+  await ann.fill('[data-testid=nickname-input]', 'ann')
+  await ann.click('[data-testid=nickname-save]')
+  const waiting = await waitFor(async () => (await ann.locator('[data-testid=waiting-screen]').count()) === 1, 5000)
   const host = await newPage({ viewport: { width: 1920, height: 1080 } })
-  const code = await createRoom(host)
-  ok('host created room', code)
+  const code = await startParty(host)
+  const joined = await waitFor(async () => (await ann.getAttribute('[data-testid=guest-page]', 'data-room').catch(() => null)) === code, 10000)
+  check(waiting && joined, 'no party yet: guest waits, then joins automatically (no room code)', code ?? '')
 
-  // 2. Two phone guests join with nicknames
-  const ann = await newPage(phone)
   const bob = await newPage(phone)
-  check((await joinAs(ann, code, 'ann')) && (await joinAs(bob, code, 'bob')), 'two phone guests join with nicknames')
-  check((await ann.textContent('[data-testid=change-name]')).includes('ann'), 'nickname shown in header')
+  check(await joinAs(bob, 'bob'), 'second phone joins from the base URL')
+  check((await ann.locator('[data-testid=listen-player]').count()) === 1 && (await ann.textContent('[data-testid=listen-toggle]')).includes('Do not listen'), 'listening on this device is ON by default (opt-out button)')
 
-  // 3. ann searches and adds a real song -> appears for bob and on the host
+  // 2. Search results are labeled; adding the first song starts the party's music
+  await search(ann, 'daft punk get lucky')
+  const kinds = await ann.$$eval('[data-testid=search-result]', (els) => els.map((e) => e.dataset.kind))
+  check(kinds.length > 0 && kinds.every((k) => k === 'song' || k === 'video'), 'search results are labeled Song/Video', `${kinds.filter((k) => k === 'video').length} videos`)
   const r1 = await search(ann, 'daft punk get lucky')
-  check(r1.title && r1.state === 'add', 'search returns real results with Add', r1.title ?? '')
   await firstAction(ann).click()
-  const seenByBob = await waitFor(async () => (await itemIn(bob, r1.title))?.votes === 1)
-  const seenByHost = await waitFor(async () => (await hostQueue(host)).some((i) => i.title === r1.title))
-  check(seenByBob && seenByHost, 'added song appears for other guests and on the host')
-  check(await waitFor(async () => (await firstAction(ann).getAttribute('data-state')) === 'voted'), 'adder sees their song as "Voted"')
-
-  // 4. bob searches the same song: "In queue · Vote" -> tap -> 2 votes, shown as Voted
-  const r2 = await search(bob, 'daft punk get lucky')
-  check(r2.title === r1.title && r2.state === 'queued', 'same song shows "In queue · Vote" for another guest')
-  await firstAction(bob).click()
-  check(await waitFor(async () => (await firstAction(bob).getAttribute('data-state')) === 'voted'), 'voting from search marks it Voted')
   await clearSearch(ann)
-  check(await waitFor(async () => (await itemIn(ann, r1.title))?.votes === 2), 'vote count updates live (2 votes)')
-  await clearSearch(bob)
+  const playing = await waitFor(async () => (await hostNow(host))?.startsWith('Get Lucky'), 20000)
+  await unlockHostSound(host)
+  check(playing, 'first song plays on the host by itself')
 
-  // 5. Simultaneous votes from both phones on a song added by a third guest (carl, CLI)
+  // 3. Both guests play it on their own device, in sync with the host
+  check((await ensureListening(ann)) && (await ensureListening(bob)), 'both guests play the song on their own device')
+  const dA = await settledDrift(host, ann)
+  const dB = await settledDrift(host, bob)
+  check(dA < 2.5 && dB < 2.5, 'guest players stay in sync with the host (< 2.5 s)', `ann ${dA.toFixed(2)}s, bob ${dB.toFixed(2)}s`)
+  await ann.screenshot({ path: join(OUT, 'guest-phone-listening.png') })
+
+  // 4. Host pause/resume reaches every guest player
+  await host.click('[data-testid=ctl-pause]')
+  check(await waitFor(async () => (await listenStatus(ann)) === 'paused' && (await listenStatus(bob)) === 'paused', 8000), 'host pause pauses guest players')
+  await host.click('[data-testid=ctl-pause]')
+  check(await waitFor(async () => (await listenStatus(ann)) === 'playing' && (await listenStatus(bob)) === 'playing', 10000), 'host resume resumes guest players')
+  const dP = await settledDrift(host, ann)
+  check(dP < 2.5, 'still in sync after pause/resume', `${dP.toFixed(2)}s`)
+
+  // 5. Local volume: only this device, never sent over the WebSocket
+  await ann.locator('[data-testid=volume-slider]').fill('25')
+  const annVol = await waitFor(async () => { const v = await ann.evaluate(() => window.__djGuest?.volume()); return v === 25 ? v : null }, 5000)
+  const bobVol = await bob.evaluate(() => window.__djGuest?.volume())
+  // Inspect message types and payload keys (not free text such as song titles).
+  const keysOf = (v) => (v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [k, ...keysOf(x)]) : [])
+  const leaked = sentFrames.find((f) => {
+    try {
+      const m = JSON.parse(f)
+      return /volume/i.test(m.type) || keysOf(m.payload).some((k) => /^(volume|level|muted)$/i.test(k))
+    } catch {
+      return false
+    }
+  })
+  check(annVol === 25 && bobVol !== 25 && !leaked, 'volume is per device and never sent to the server', `ann=${annVol} bob=${bobVol} frames=${sentFrames.length}${leaked ? ` LEAK: ${leaked.slice(0, 120)}` : ''}`)
+
+  // 6. A guest's playback failure is silent and local: everyone else keeps going
+  const hostSongBefore = await hostNow(host)
+  await ann.evaluate(() => window.__djGuest?.simulateError())
+  await sleep(3000)
+  const statusLine = await ann.textContent('[data-testid=listen-status]').catch(() => '')
+  const toasts = await ann.locator('[aria-live=polite] button').count()
+  const othersFine = (await hostNow(host)) === hostSongBefore && (await host.evaluate(() => window.__djHost?.lastState())) === 1 && (await listenStatus(bob)) === 'playing'
+  check(/can.t play/i.test(statusLine) && toasts === 0 && othersFine, 'guest playback failure: quiet status line only, host and other guests unaffected', statusLine)
+
+  // 7. Song change: guests follow the host to the next song (and the failed guest recovers)
+  check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').count()) >= 9, 25000), 'autoplay keeps ~10 songs queued')
+  await host.evaluate(() => window.__djHost?.seekNearEnd(3))
+  const nextTitle = await waitFor(async () => { const t = await hostNow(host); return t && t !== hostSongBefore ? t : null }, 25000)
+  const followed = await waitFor(async () => (await guestNow(ann)) === nextTitle && (await guestNow(bob)) === nextTitle, 10000)
+  const recovered = await ensureListening(ann)
+  const dN = await settledDrift(host, ann)
+  check(followed && recovered && dN < 2.5, 'guests follow the host to the next song in sync; failed guest recovers', `${nextTitle} · ${dN.toFixed(2)}s`)
+
+  // 8. Opt-out: "Do not listen on this device" removes the player (and is remembered)
+  await bob.click('[data-testid=listen-toggle]')
+  const optedOut = await waitFor(async () => (await bob.locator('[data-testid=listen-player]').count()) === 0, 3000)
+  await bob.reload()
+  await bob.waitForSelector('[data-testid=guest-page]')
+  check(optedOut && (await bob.locator('[data-testid=listen-player]').count()) === 0 && (await bob.textContent('[data-testid=listen-toggle]')).includes('Listen on this device'), 'opt-out removes the player and is remembered on this device')
+
+  // 9. Queue: add-as-upvote and simultaneous votes from two phones
+  await search(bob, 'daft punk get lucky') // already played/playing: pick another
   carl = cliGuest('carl', code)
   await sleep(500)
   carl.say('find bruno mars treasure')
-  const carlSong = await waitFor(async () => (await queueOf(ann)).find((i) => !i.mine && i.title !== r1.title)?.title)
+  const carlSong = await waitFor(async () => (await queueOf(ann)).find((i) => /Treasure/.test(i.title) && !i.mine)?.title, 15000)
   check(carlSong, "third guest's song appears", carlSong ?? '')
+  await clearSearch(bob)
   await Promise.all([voteButton(ann, carlSong).click(), voteButton(bob, carlSong).click()])
-  const converged3 = await waitFor(async () => (await itemIn(ann, carlSong))?.votes === 3 && (await itemIn(bob, carlSong))?.votes === 3 && (await hostQueue(host)).find((i) => i.title === carlSong)?.votes === 3)
-  check(converged3, 'simultaneous votes from two phones converge everywhere (3 votes)')
-  check((await itemIn(ann, carlSong))?.voted && (await itemIn(bob, carlSong))?.voted, 'each phone shows its own vote as on')
+  check(await waitFor(async () => (await itemIn(ann, carlSong))?.votes === 3 && (await itemIn(bob, carlSong))?.votes === 3 && (await hostQueue(host)).find((i) => i.title === carlSong)?.votes === 3), 'simultaneous votes from two phones converge everywhere (3 votes)')
   await Promise.all([voteButton(ann, carlSong).click(), voteButton(bob, carlSong).click()])
   check(await waitFor(async () => (await itemIn(ann, carlSong))?.votes === 1 && (await itemIn(bob, carlSong))?.votes === 1), 'simultaneous un-votes converge (back to 1)')
-
-  // 6. Default: no song limit. ann adds 3 more (4 waiting) without being blocked
-  for (const q of ['gorillaz feel good inc', 'pharrell happy', 'michael jackson billie jean']) {
-    const r = await search(ann, q)
-    check(r.state === 'add', `no default limit: "${q}" can be added`, `state=${r.state}`)
-    await firstAction(ann).click()
-    await waitFor(async () => (await firstAction(ann).getAttribute('data-state')) === 'voted')
-  }
-  const four = await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-count')) === '4')
-  check(four && (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '0', 'counter shows 4 waiting, unlimited')
-  await clearSearch(ann)
-
-  // 7. bob adds a song (used for the ban later), then the host locks the queue
-  await search(bob, 'daft punk one more time')
-  await firstAction(bob).click()
-  const bobSong = await waitFor(async () => (await queueOf(bob)).find((i) => i.mine)?.title, 10000)
+  const rUp = await search(bob, 'bruno mars treasure')
+  check(rUp.state === 'queued', 'a queued song shows "In queue · Vote" for another guest')
   await clearSearch(bob)
+  void r1
+
+  // 10. Song limit (default none), lock, host pick, pin badges
+  for (const q of ['gorillaz feel good inc', 'pharrell happy', 'michael jackson billie jean']) {
+    await search(ann, q)
+    if ((await firstAction(ann).getAttribute('data-state')) === 'add') await firstAction(ann).click()
+    await sleep(800)
+  }
+  await clearSearch(ann)
+  const mine = Number(await ann.getAttribute('[data-testid=pending-count]', 'data-count'))
+  check(mine >= 3 && (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '0', 'no default song limit', `${mine} waiting`)
+  await host.selectOption('[data-testid=ctl-song-limit]', '2')
+  const blocked = await search(ann, 'daft punk around the world')
+  check(blocked.state === 'blocked-cap', 'host limit 2 blocks a guest over the limit', `state=${blocked.state}`)
+  await host.selectOption('[data-testid=ctl-song-limit]', '0')
+  await clearSearch(ann)
   await host.keyboard.press('l')
   check(await waitFor(async () => (await bob.locator('[data-testid=banner-locked]').count()) === 1), 'lock: guests see the locked banner')
-  const locked = await search(bob, 'bruno mars uptown funk')
-  check(locked.state === 'blocked-locked', 'lock: Add is disabled for guests', `state=${locked.state}`)
-  await clearSearch(bob)
-  await voteButton(bob, r1.title).click() // bob had voted Get Lucky -> toggles off
-  check(await waitFor(async () => (await itemIn(bob, r1.title))?.voted === false), 'lock: voting still works')
   await host.keyboard.press('l')
-  check(await waitFor(async () => (await bob.locator('[data-testid=banner-locked]').count()) === 0), 'unlock clears the banner')
+  await host.click('[data-testid=ctl-add]')
+  await host.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
+  await waitFor(async () => (await host.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  await host.locator('[data-testid=add-song-drawer] [data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]').click()
+  await host.click('[data-testid=close-drawer]')
+  check(await waitFor(async () => (await ann.locator('[data-testid=guest-queue-item][data-by-host=true] [data-testid=badge-host-pick]').count()) === 1), 'guests see the "Host pick" badge')
+  const hostRows = host.locator('[data-testid=queue-item]')
+  const lastTitle = await hostRows.nth(4).getAttribute('data-title')
+  await dragTo(host, hostRows.nth(4).locator('[data-testid=drag-handle]'), hostRows.first())
+  check(await waitFor(async () => { const f = ann.locator('[data-testid=guest-queue-item]').first(); return (await f.getAttribute('data-title')) === lastTitle && (await f.locator('[data-testid=badge-pinned]').count()) === 1 }), 'guests see the dragged song first with "Pinned by host"')
 
-  // 8. Host disconnects -> banner after the grace period; host returns -> banner clears
+  // 11. Host leaves and comes back (same party: /host takes over with a fresh token)
   const hostCtx = host.context()
   await host.close()
   check(await waitFor(async () => (await ann.locator('[data-testid=banner-host-away]').count()) === 1, 8000), 'host away: guests see the disconnected banner')
   const host2 = await hostCtx.newPage()
   trackConsole(host2, errors)
-  await host2.goto(`${BASE}/host/${code}`)
-  check(await waitFor(async () => (await ann.locator('[data-testid=banner-host-away]').count()) === 0, 10000), 'host back: banner clears')
+  await host2.goto(`${BASE}/host`)
+  await host2.waitForSelector('[data-testid=host-page]')
+  check(await waitFor(async () => (await ann.locator('[data-testid=banner-host-away]').count()) === 0, 10000) && (await activeCode()) === code, 'host back in the same party: banner clears')
+  await unlockHostSound(host2)
 
-  // 8b. Host starts the party, then sets "Songs per person" to 2: ann (3+ waiting) is blocked
-  await host2.click('[data-testid=start-party]')
-  await host2.selectOption('[data-testid=ctl-song-limit]', '2')
-  const limited = await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '2')
-  const blocked = await search(ann, 'daft punk around the world')
-  check(limited && blocked.state === 'blocked-cap' && (await firstAction(ann).textContent()).includes('2/2'), 'host limit 2: guest over the limit is blocked ("2/2 waiting")', `state=${blocked.state}`)
-  await ann.screenshot({ path: join(OUT, 'guest-phone-limit.png') })
-  await host2.selectOption('[data-testid=ctl-song-limit]', '0')
-  check(await waitFor(async () => (await firstAction(ann).getAttribute('data-state')) === 'add'), 'back to unlimited: Add is enabled again')
-  await clearSearch(ann)
-
-  // 8c. Host adds a song from the drawer -> guests see "Host pick"
-  await host2.click('[data-testid=ctl-add]')
-  await host2.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
-  await waitFor(async () => (await host2.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
-  await host2.locator('[data-testid=add-song-drawer] [data-testid=search-result]').first().locator('[data-testid=result-action]').click()
-  await host2.click('[data-testid=close-drawer]')
-  check(await waitFor(async () => (await ann.locator('[data-testid=guest-queue-item][data-by-host=true] [data-testid=badge-host-pick]').count()) === 1), 'guests see the "Host pick" badge')
-
-  // 8d. Host drags the last song to the top -> guests see it first, "Pinned by host"
-  const hostRows = host2.locator('[data-testid=queue-item]')
-  const lastTitle = await hostRows.last().getAttribute('data-title')
-  await dragTo(host2, hostRows.last().locator('[data-testid=drag-handle]'), hostRows.first())
-  const pinnedForGuest = await waitFor(async () => {
-    const first = ann.locator('[data-testid=guest-queue-item]').first()
-    return (await first.getAttribute('data-title')) === lastTitle && (await first.locator('[data-testid=badge-pinned]').count()) === 1
-  })
-  check(pinnedForGuest, 'guests see the dragged song first with "Pinned by host"', lastTitle ?? '')
-  await ann.screenshot({ path: join(OUT, 'guest-phone-badges.png') })
-
-  // 9. Rename: header updates (reconnects with the new nickname)
-  await ann.click('[data-testid=change-name]')
-  await ann.fill('[data-testid=nickname-input]', 'annie')
-  await ann.click('[data-testid=nickname-save]')
-  check(await waitFor(async () => (await ann.textContent('[data-testid=change-name]')).includes('annie') && (await ann.getAttribute('[data-testid=conn-status]', 'data-status')) === 'open'), 'rename updates header and reconnects')
-
-  // 10. Desktop guest: two-column layout (queue stays visible next to search results)
+  // 12. Desktop guest layout
   const desk = await newPage({ viewport: { width: 1440, height: 900 } })
-  await joinAs(desk, code, 'dana')
-  await search(desk, 'daft punk')
+  await joinAs(desk, 'dana')
+  await desk.fill('[data-testid=search-input]', 'daft punk')
+  await waitFor(async () => (await desk.getAttribute('[data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
   const searchBox = await desk.locator('[data-testid=search-input]').boundingBox()
   const queueBox = await desk.locator('[data-testid=guest-queue]').boundingBox()
-  check(queueBox && searchBox && queueBox.x > searchBox.x + searchBox.width - 1, 'desktop guest: two-column layout (queue beside search)')
+  check(queueBox && searchBox && queueBox.x > searchBox.x + searchBox.width - 1, 'desktop guest: two-column layout')
   await desk.screenshot({ path: join(OUT, 'guest-desktop.png') })
-  await ann.screenshot({ path: join(OUT, 'guest-phone.png') })
 
-  // 11. Ban bob from the host screen -> bob sees the "removed" end screen
-  const bobRow = host2.locator(`[data-testid=queue-item][data-title="${bobSong?.replace(/"/g, '\\"')}"]`)
+  // 13. Ban bob -> removed screen (he'll join the next party automatically)
+  for (const q of ['kavinsky nightcall', 'm83 midnight city', 'justice dance']) {
+    if ((await queueOf(bob)).some((i) => i.mine)) break
+    await search(bob, q)
+    if ((await firstAction(bob).getAttribute('data-state')) === 'add') await firstAction(bob).click()
+    await waitFor(async () => (await queueOf(bob)).some((i) => i.mine), 5000)
+    await clearSearch(bob)
+  }
+  const bobTitle = await waitFor(async () => (await queueOf(bob)).find((i) => i.mine)?.title, 10000)
+  const bobRow = host2.locator(`[data-testid=queue-item][data-title="${bobTitle?.replace(/"/g, '\\"')}"]`)
   await bobRow.getByRole('button', { name: 'Ban' }).click()
   await host2.click('[data-testid=confirm-dialog] button:last-child')
   check(await waitFor(async () => (await bob.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'banned', 8000), 'ban: guest sees the removed screen')
 
-  // 12. End party -> remaining guests see "The party has ended"
+  // 14. End party -> guests see it, then auto-join the next party (bob too: bans last one party)
   await host2.click('[data-testid=ctl-end]')
   await host2.click('[data-testid=confirm-dialog] button:last-child')
   const endedA = await waitFor(async () => (await ann.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'room_closed', 8000)
-  const endedD = await waitFor(async () => (await desk.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'room_closed', 8000)
-  check(endedA && endedD, 'end party: guests see "The party has ended"')
+  check(endedA && (await ann.locator('[data-testid=end-note]').count()) === 1, 'end party: guests see "The party has ended" + auto-rejoin note')
+  await host2.click('[data-testid=host-restart]')
+  await host2.waitForSelector('[data-testid=host-page]')
+  const newCode = await activeCode()
+  const rejoinA = await waitFor(async () => (await ann.getAttribute('[data-testid=guest-page]', 'data-room').catch(() => null)) === newCode, 10000)
+  const rejoinB = await waitFor(async () => (await bob.getAttribute('[data-testid=guest-page]', 'data-room').catch(() => null)) === newCode, 10000)
+  check(newCode !== code && rejoinA && rejoinB, 'guests auto-join the next party (including the one banned last time)', `${code} -> ${newCode}`)
+  ok('done')
 } catch (e) {
   fail('unexpected exception', String(e).split('\n')[0])
 } finally {

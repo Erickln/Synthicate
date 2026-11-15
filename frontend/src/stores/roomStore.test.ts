@@ -14,11 +14,16 @@ describe('applyServerMessage', () => {
     })
   })
   it('records whether the first now_playing snapshot had a song, only once', () => {
-    const first = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false } }).patch
+    const first = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false, positionMs: 0, serverTime: 1 } }).patch
     expect(first.snapshotHadSong).toBe(true)
-    const later = applyServerMessage({ snapshotHadSong: true }, { type: 'now_playing', payload: { item: null, paused: false } }).patch
-    expect(later).toEqual({ nowPlaying: null, paused: false })
-    expect(applyServerMessage(s0, { type: 'now_playing', payload: { item: null, paused: false } }).patch.snapshotHadSong).toBe(false)
+    const later = applyServerMessage({ snapshotHadSong: true }, { type: 'now_playing', payload: { item: null, paused: false, positionMs: 0, serverTime: 1 } }).patch
+    expect(later).toEqual({ nowPlaying: null, paused: false, positionMs: 0, receivedAt: expect.any(Number) })
+    expect(applyServerMessage(s0, { type: 'now_playing', payload: { item: null, paused: false, positionMs: 0, serverTime: 1 } }).patch.snapshotHadSong).toBe(false)
+  })
+  it('anchors the playback position to the local receive time', () => {
+    const p = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false, positionMs: 42000, serverTime: 1 } }, 5000).patch
+    expect(p.positionMs).toBe(42000)
+    expect(p.receivedAt).toBe(5000)
   })
   it('maps room_closed to the end screen and host_status to the banner', () => {
     expect(applyServerMessage(s0, { type: 'room_closed', payload: { reason: 'closed_by_host' } }).patch).toEqual({ end: 'room_closed' })

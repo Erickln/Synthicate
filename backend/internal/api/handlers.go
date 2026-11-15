@@ -94,3 +94,35 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, songs)
 }
+
+// getSession returns the active party (single-room mode): guests join it without a code.
+func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
+	code, err := s.Sessions.ActiveCode(r.Context())
+	if errors.Is(err, room.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no_session", "no party is running")
+		return
+	}
+	if err != nil {
+		s.Logger.Error("get session failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load the party")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"code": code})
+}
+
+// claimHost creates the party if none is running, or hands the host a fresh token for it.
+// In party mode only the host PC may call it (requests through the tunnel get 403).
+func (s *server) claimHost(w http.ResponseWriter, r *http.Request) {
+	if !s.canCreateRoom(r) {
+		writeError(w, http.StatusForbidden, "forbidden", "only the host can start a party here")
+		return
+	}
+	code, token, err := s.Sessions.ClaimHost(r.Context())
+	if err != nil {
+		s.Logger.Error("claim host failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not start the party")
+		return
+	}
+	s.Logger.Info("host claimed party", "code", code)
+	writeJSON(w, http.StatusOK, map[string]string{"code": code, "hostToken": token})
+}

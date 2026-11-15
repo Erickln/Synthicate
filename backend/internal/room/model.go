@@ -14,6 +14,7 @@ type Song struct {
 	Artist          string `json:"artist" bson:"artist"`
 	Thumbnail       string `json:"thumbnail" bson:"thumbnail"`
 	DurationSeconds int    `json:"durationSeconds" bson:"durationSeconds"`
+	Kind            string `json:"kind" bson:"kind,omitempty"` // "song" (YT Music audio track) | "video" (official music video)
 }
 
 // Guest identifies who added a song. Guests are anonymous (UUID + optional nickname).
@@ -51,9 +52,12 @@ type Room struct {
 	Paused            bool           `bson:"paused"`
 	NextSeq           int64          `bson:"nextSeq"`
 	SongLimit         int            `bson:"songLimit"` // max waiting songs per guest; 0 = unlimited (host exempt)
-	CreatedAt         time.Time      `bson:"createdAt"`
-	UpdatedAt         time.Time      `bson:"updatedAt"`
-	ExpiresAt         time.Time      `bson:"expiresAt"`
+	// Playback timeline of NowPlaying, reported by the host: the position at PositionAt.
+	PositionMs int64     `bson:"positionMs"`
+	PositionAt time.Time `bson:"positionAt"`
+	CreatedAt  time.Time `bson:"createdAt"`
+	UpdatedAt  time.Time `bson:"updatedAt"`
+	ExpiresAt  time.Time `bson:"expiresAt"`
 }
 
 // Clone returns a deep copy, safe to hand to another goroutine (e.g. the persister).

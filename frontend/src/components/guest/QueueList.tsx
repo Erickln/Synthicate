@@ -2,6 +2,7 @@ import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
 import { PinIcon, StarIcon, VoteIcon } from '../icons'
+import { KindBadge } from '../media'
 
 /** "Host pick" / "Pinned by host" badges (shared by the guest queue and now-playing card). */
 export function HostBadges({ item }: { item: QueueItem }) {
@@ -59,7 +60,10 @@ export function QueueList({
               <div className="h-12 w-12 shrink-0 rounded-md bg-surface-2" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{item.song.title}</p>
+              <p className="flex items-center gap-2 truncate font-semibold">
+                <span className="truncate">{item.song.title}</span>
+                <KindBadge song={item.song} />
+              </p>
               <p className="truncate text-sm text-muted">
                 {item.song.artist} ·{' '}
                 {item.isAutoplay ? (

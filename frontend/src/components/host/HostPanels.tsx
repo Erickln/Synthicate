@@ -2,23 +2,25 @@ import { QRCodeSVG } from 'qrcode.react'
 import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
-import { BanIcon, CloseIcon, LockIcon, PauseIcon, PinIcon, PlayIcon, PlusIcon, SkipIcon, StarIcon, UnlockIcon, VoteIcon } from '../icons'
+import { BanIcon, CloseIcon, LockIcon, PauseIcon, PinIcon, PlayIcon, PlusIcon, QrIcon, SkipIcon, StarIcon, UnlockIcon, VoteIcon } from '../icons'
 import { SONG_LIMITS } from '../../types/ws'
+import type { VolumeState } from '../../lib/prefs'
+import { KindBadge, VolumeControl } from '../media'
 
 const UP_NEXT_LIMIT = 8
 
-export function RoomCodePanel({ code, url }: { code: string; url: string }) {
+export function JoinPanel({ url }: { url: string }) {
   return (
-    <section className="flex flex-col items-center gap-4 rounded-2xl bg-surface p-6 text-center">
+    <section className="flex flex-col items-center gap-4 rounded-2xl bg-surface p-6 text-center" data-testid="join-panel">
       <h2 className="text-lg font-semibold uppercase tracking-[0.3em] text-muted">{t.host.joinTitle}</h2>
-      <div className="font-mono text-7xl font-black tracking-[0.15em] text-ink" data-testid="room-code">
-        {code}
-      </div>
       <div className="rounded-xl bg-white p-3">
-        <QRCodeSVG value={url} size={200} level="M" data-testid="room-qr" />
+        <QRCodeSVG value={url} size={220} level="M" data-testid="room-qr" />
       </div>
       <p className="text-sm text-muted">
-        {t.host.scanHint} <span className="font-medium text-ink" data-testid="join-url">{url.replace(/^https?:\/\//, '')}</span>
+        {t.host.scanHint}{' '}
+        <span className="break-all font-medium text-ink" data-testid="join-url">
+          {url.replace(/^https?:\/\//, '')}
+        </span>
       </p>
     </section>
   )
@@ -34,6 +36,7 @@ export function NowPlaying({ item, paused, locked }: { item: QueueItem | null; p
             <h2 className="truncate text-3xl font-bold" data-testid="now-title">
               {item.song.title}
             </h2>
+            <KindBadge song={item.song} />
           </div>
           <p className="mt-1 truncate text-xl text-muted">
             {item.song.artist}
@@ -107,7 +110,10 @@ export function UpNext({
                 <div className="h-11 w-11 shrink-0 rounded-md bg-line" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold">{item.song.title}</p>
+                <p className="flex items-center gap-2 truncate font-semibold">
+                  <span className="truncate">{item.song.title}</span>
+                  <KindBadge song={item.song} />
+                </p>
                 <p className="truncate text-sm text-muted">
                   {item.isAutoplay ? (
                     <span className="rounded bg-line px-1.5 py-0.5 text-xs uppercase tracking-wide">{t.host.autoplay}</span>
@@ -168,6 +174,10 @@ export function HostControls({
   onAddSong,
   songLimit,
   onSongLimit,
+  volume,
+  onVolume,
+  showQr,
+  onToggleQr,
 }: {
   disabled: boolean
   paused: boolean
@@ -181,6 +191,10 @@ export function HostControls({
   onAddSong: () => void
   songLimit: number
   onSongLimit: (limit: number) => void
+  volume: VolumeState
+  onVolume: (v: VolumeState) => void
+  showQr: boolean
+  onToggleQr: () => void
 }) {
   const btn = 'inline-flex items-center gap-2 rounded-xl bg-surface-2 px-5 py-3 font-semibold hover:bg-line disabled:opacity-40'
   return (
@@ -216,6 +230,10 @@ export function HostControls({
           ))}
         </select>
       </label>
+      <button className={btn} onClick={onToggleQr} data-testid="ctl-qr">
+        <QrIcon /> {showQr ? t.host.hideQr : t.host.showQr}
+      </button>
+      <VolumeControl volume={volume} onChange={onVolume} className="w-44" />
       <button className="ml-auto rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2" onClick={onHide} title={t.host.controls.shortcuts}>
         {t.host.controls.hide} (H)
       </button>

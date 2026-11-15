@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { Link } from 'react-router'
 import { t } from '../i18n/en'
 import type { ConnStatus } from '../lib/socket'
 import { useRoomStore } from '../stores/roomStore'
@@ -41,14 +40,27 @@ export function Toasts() {
   )
 }
 
-export function EndScreen({ reason }: { reason: EndReason }) {
+export function EndScreen({ reason, note, action }: { reason: EndReason; note?: string; action?: ReactNode }) {
   return (
     <main className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center" data-testid="end-screen" data-reason={reason}>
       <h1 className="text-3xl font-bold">{t.end.title[reason]}</h1>
       <p className="max-w-md text-muted">{t.end.hint[reason]}</p>
-      <Link to="/" className="mt-4 rounded-xl bg-surface-2 px-5 py-3 font-medium hover:bg-line">
-        {t.end.home}
-      </Link>
+      {note && (
+        <p className="max-w-md text-sm text-muted" data-testid="end-note">
+          {note}
+        </p>
+      )}
+      {action}
+    </main>
+  )
+}
+
+export function WaitingScreen({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <main className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center" data-testid="waiting-screen">
+      <div className="h-10 w-10 animate-spin rounded-full border-4 border-line border-t-accent" />
+      <h1 className="text-2xl font-bold">{title}</h1>
+      {hint && <p className="max-w-md text-muted">{hint}</p>}
     </main>
   )
 }

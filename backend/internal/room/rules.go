@@ -14,6 +14,12 @@ import (
 // Queue rules. All functions here are pure state transitions on *Room: no I/O, no locking.
 // The hub's per-room actor goroutine is the only caller, which serializes access.
 
+// Song kinds from the YouTube Music catalog.
+const (
+	KindSong  = "song"  // official audio track (YouTube Music "ATV")
+	KindVideo = "video" // official music video ("OMV")
+)
+
 // AllowedSongLimits are the host's "songs per person" choices; 0 means unlimited (the default).
 var AllowedSongLimits = []int{0, 1, 2, 3, 5, 10}
 
@@ -67,6 +73,8 @@ func ValidateSong(s Song) error {
 		return ruleErr(CodeInvalidSong, "songs must be at most 10 minutes long")
 	case !validThumbnail(s.Thumbnail):
 		return ruleErr(CodeInvalidSong, "invalid thumbnail")
+	case s.Kind != "" && s.Kind != KindSong && s.Kind != KindVideo:
+		return ruleErr(CodeInvalidSong, "invalid kind")
 	}
 	return nil
 }
@@ -357,12 +365,21 @@ func (r *Room) pushRecent(videoID string) {
 	}
 }
 
-// RadioSeed is the videoId to base autoplay radio on: the current song, else the last one played.
+// RadioSeed is the videoId to base autoplay radio on: the current song, else the last one played,
+// else the top real request (so a fresh party fills its buffer as soon as someone adds a song).
 func (r *Room) RadioSeed() string {
 	if r.NowPlaying != nil {
 		return r.NowPlaying.Song.VideoID
 	}
-	return r.LastPlayedVideoID
+	if r.LastPlayedVideoID != "" {
+		return r.LastPlayedVideoID
+	}
+	for _, it := range r.Queue {
+		if !it.IsAutoplay {
+			return it.Song.VideoID
+		}
+	}
+	return ""
 }
 
 // AddAutoplay queues up to max radio songs as autoplay items (0 votes, no adder), skipping
@@ -430,4 +447,23 @@ func (r *Room) indexByVideo(videoID string) int {
 
 func (r *Room) indexByID(itemID string) int {
 	return slices.IndexFunc(r.Queue, func(it QueueItem) bool { return it.ID == itemID })
+}
+
+// Position is NowPlaying's playback position at `now` (frozen while paused).
+func (r *Room) Position(now time.Time) int64 {
+	if r.NowPlaying == nil {
+		return 0
+	}
+	if r.Paused || r.PositionAt.IsZero() {
+		return r.PositionMs
+	}
+	return r.PositionMs + now.Sub(r.PositionAt).Milliseconds()
+}
+
+// SetPosition anchors the timeline: position `ms` at `now`, playing or paused.
+func (r *Room) SetPosition(ms int64, now time.Time, paused bool) {
+	if ms < 0 {
+		ms = 0
+	}
+	r.PositionMs, r.PositionAt, r.Paused = ms, now, paused
 }
