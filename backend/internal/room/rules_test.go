@@ -79,19 +79,80 @@ func TestSortVotesThenFairnessThenAge(t *testing.T) {
 	}
 }
 
-func TestAutoplayAlwaysBelowRealRequests(t *testing.T) {
+func TestVotesBeatTier(t *testing.T) {
 	r := newRoom()
 	ids := seqIDs()
 	r.AddAutoplay([]Song{song("r1"), song("r2")}, t0, ids, 5)
+	r.AddImported([]Song{song("i1")}, hostActor, t0.Add(time.Second), ids, 10)
 	mustAdd(t, r, guest("a"), song("a1"), t0.Add(time.Minute), ids)
-	// Give an autoplay item lots of votes: it must still sort after the real request.
-	for _, g := range []string{"x", "y", "z"} {
-		if _, err := r.ToggleVote("guest-"+g, r.Queue[2].ID); err != nil {
+	// Tiers break vote ties: the 1-vote request, the 0-vote import, then 0-vote autoplay.
+	if got := titles(r); !eq(got, []string{"Song a1", "Song i1", "Song r1", "Song r2"}) {
+		t.Fatalf("tie order: %v", got)
+	}
+	// An upvoted autoplay song passes the 0-vote import...
+	r2 := r.Queue[3].ID
+	if _, err := r.ToggleVote("guest-x", r2); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song a1", "Song r2", "Song i1", "Song r1"}) {
+		t.Fatalf("1-vote autoplay vs 1-vote request: %v", got)
+	}
+	// ...and with more votes than the request it goes first.
+	if _, err := r.ToggleVote("guest-y", r2); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song r2", "Song a1", "Song i1", "Song r1"}) {
+		t.Fatalf("2-vote autoplay: %v", got)
+	}
+	if !r.Queue[0].IsAutoplay {
+		t.Fatal("voting must not turn autoplay into a request")
+	}
+}
+
+func TestPinsHoldOverVotes(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("a1"), t0, ids)
+	r.AddAutoplay([]Song{song("r1")}, t0, ids, 5)
+	r.AddImported([]Song{song("i1")}, hostActor, t0, ids, 10)
+	if err := r.MoveItem(r.Queue[2].ID, 0); err != nil { // pin the autoplay song (last) to the top
+		t.Fatal(err)
+	}
+	for _, g := range []string{"x", "y"} {
+		if _, err := r.ToggleVote("guest-"+g, r.Queue[2].ID); err != nil { // the import gets 2 votes
 			t.Fatal(err)
 		}
 	}
-	if got := titles(r); !eq(got, []string{"Song a1", "Song r2", "Song r1"}) {
-		t.Fatalf("order: %v (autoplay with votes sorts above other autoplay, below real)", got)
+	if got := titles(r); !eq(got, []string{"Song r1", "Song i1", "Song a1"}) {
+		t.Fatalf("pinned keeps slot 0, votes order the rest: %v", got)
+	}
+}
+
+func TestImporterCannotVote(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	r.AddImported([]Song{song("i1"), song("i2")}, hostActor, t0, ids, 10)
+	it := r.Queue[0]
+	if len(it.Voters) != 0 || !it.Imported || !it.ImportedBy("guest-host") || it.ImportedBy("guest-a") {
+		t.Fatalf("import item = %+v", it)
+	}
+	_, err := r.ToggleVote("guest-host", it.ID)
+	wantCode(t, err, CodeCannotVoteImp)
+	wantCode(t, r.AddSong(hostActor, song("i1"), t0, ids), CodeCannotVoteImp)
+	// Everyone else votes normally, by toggling or by adding the same song.
+	if _, err := r.ToggleVote("guest-mod", r.Queue[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, r, guest("a"), song("i2"), t0, ids)
+	if r.Queue[0].Song.Title != "Song i2" || len(r.Queue[0].Voters) != 2 || !r.Queue[0].Imported {
+		t.Fatalf("guest votes count and the song stays imported: %+v", r.Queue[0])
+	}
+	// A normal song the host added is votable by the host as usual.
+	mustAdd(t, r, hostActor, song("h1"), t0, ids)
+	for _, it := range r.Queue {
+		if it.Song.Title == "Song h1" && (it.ImportedBy("guest-host") || len(it.Voters) != 1) {
+			t.Fatalf("host's own request is a normal 1-vote song: %+v", it)
+		}
 	}
 }
 
@@ -745,8 +806,8 @@ func TestAddImported(t *testing.T) {
 	for _, it := range r.Queue {
 		if it.ByHost {
 			imported = append(imported, it.Song.Title)
-			if len(it.Voters) != 1 || it.Voters[0] != "guest-host" {
-				t.Errorf("imported item voters = %v", it.Voters)
+			if len(it.Voters) != 0 || !it.Imported {
+				t.Errorf("imported item: voters=%v imported=%v", it.Voters, it.Imported)
 			}
 		}
 	}

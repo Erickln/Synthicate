@@ -221,8 +221,10 @@ type QueueItemDTO struct {
 	AddedByMe  bool      `json:"addedByMe"`
 	IsAutoplay bool      `json:"isAutoplay"`
 	AddedAt    time.Time `json:"addedAt"`
-	ByHost     bool      `json:"byHost"` // "Host pick"
-	Pinned     bool      `json:"pinned"` // "Pinned by host"
+	ByHost     bool      `json:"byHost"`   // "Host pick"
+	Pinned     bool      `json:"pinned"`   // "Pinned by host"
+	Imported   bool      `json:"imported"` // from a playlist import ("Playlist")
+	CanVote    bool      `json:"canVote"`  // false only for the person who imported it
 }
 
 type QueueUpdatedPayload struct {
@@ -263,6 +265,8 @@ func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
 		AddedAt:    it.AddedAt,
 		ByHost:     it.ByHost,
 		Pinned:     it.Pinned,
+		Imported:   it.Imported,
+		CanVote:    !it.ImportedBy(viewerGuestID),
 	}
 	for _, v := range it.Voters {
 		if v == viewerGuestID {

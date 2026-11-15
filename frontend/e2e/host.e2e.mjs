@@ -5,7 +5,7 @@
 // the stream looks on Discord.
 import { chromium } from 'playwright-core'
 import { join } from 'node:path'
-import { OUT, activeCode, appErrors, cliGuest, dragTo, findChromium, reporter, sleep, startParty, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
+import { OUT, activeCode, adminClick as adminClickOn, appErrors, closeOverlays as closeAll, openAdmin, cliGuest, dragTo, findChromium, reporter, sleep, startParty, openPeople, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
 
 const { fail, check, finish } = reporter('Host view e2e')
 const guest = cliGuest
@@ -20,6 +20,9 @@ const titles = () => page.$$eval('[data-testid=queue-item]', (els) => els.map((e
 const nowTitle = () => page.locator('[data-testid=now-title]').textContent({ timeout: 500 }).catch(() => null)
 const hostTime = () => page.evaluate(() => window.__djHost?.currentTime() ?? -1)
 const shot = (name) => page.screenshot({ path: join(OUT, name) })
+const admin = () => openAdmin(page)
+const adminClick = (testid) => adminClickOn(page, testid)
+const closeOverlays = () => closeAll(page)
 
 let ann, bob
 try {
@@ -47,9 +50,10 @@ try {
   await shot('1-host-playing.png')
 
   // 2b. Copy public link (host only) puts the base URL on the clipboard
-  await page.click('[data-testid=ctl-copy-url]')
+  await adminClick('ctl-copy-url')
   const copied = await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))).endsWith('/'), 3000)
   check(copied && (await page.getByText('Public link copied').count()) > 0, 'Copy public link copies the base URL', await page.evaluate(() => navigator.clipboard.readText().catch(() => '')))
+  await closeOverlays()
 
   // 3. Autoplay keeps a buffer of about 10 songs
   check(await waitFor(async () => (await rows.count()) >= 9, 25000), 'autoplay keeps ~10 songs queued', `${await rows.count()} queued`)
@@ -78,7 +82,8 @@ try {
   await dragTo(page, rows.nth((broken ?? 1) - 1).locator('[data-testid=drag-handle]'), rows.first())
   const pinned = await waitFor(async () => (await rows.first().getAttribute('data-title')) === 'Broken Song' && (await rows.first().getAttribute('data-pinned')) === 'true')
   check(pinned && (await waitFor(async () => bob.has(/Broken Song.*pinned/), 5000)), 'drag to top pins the song (guests see it pinned)')
-  await page.click('[data-testid=ctl-skip]')
+  await adminClick('ctl-skip')
+  await closeOverlays()
   const after = await waitFor(async () => { const t = await nowTitle(); return t && !t.startsWith('Broken') && !t.startsWith('Feel Good') ? t : null }, 20000)
   check(after && (await waitFor(async () => ann.has(/ERROR song_unplayable/), 5000)), 'unplayable video auto-skipped + adder notified', `now=${after ?? await nowTitle()}`)
 
@@ -106,18 +111,22 @@ try {
 
   // 8b. Accept music videos off: video results can't be added (host drawer shows "Videos off")
   // The checkbox reflects the server's setting, so click and wait for the echo.
-  await page.click('[data-testid=ctl-accept-videos]')
+  await adminClick('ctl-accept-videos')
   await waitFor(async () => !(await page.isChecked('[data-testid=ctl-accept-videos]')), 3000)
-  await page.click('[data-testid=ctl-add]') // (shortcuts are ignored while a form control has focus)
+  await closeOverlays()
+  await page.click('[data-testid=ctl-add]')
   await page.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'daft punk get lucky official video')
   await waitFor(async () => (await page.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
   const videoStates = await page.$$eval('[data-testid=add-song-drawer] [data-testid=search-result][data-kind=video] [data-testid=result-action]', (els) => els.map((e) => e.dataset.state))
   check(videoStates.length > 0 && videoStates.every((s) => s === 'videos-off'), 'videos off: video results are disabled', `${videoStates.length} videos`)
   await page.keyboard.press('Escape')
-  await page.click('[data-testid=ctl-accept-videos]')
+  await adminClick('ctl-accept-videos')
   await waitFor(async () => page.isChecked('[data-testid=ctl-accept-videos]'), 3000)
+  await closeOverlays()
 
   // 8c. People list + moderator (granted from the list, used from the CLI)
+  check(Number(await page.getAttribute('[data-testid=people-open]', 'data-count')) >= 3, 'People button shows the live count')
+  await openPeople(page)
   const people = page.locator('[data-testid=person]')
   check(await waitFor(async () => (await people.count()) >= 3, 5000), 'people list shows everyone connected', `${await people.count()} people`)
   const annRow = page.locator('[data-testid=person]').filter({ hasText: 'ann' })
@@ -134,22 +143,26 @@ try {
   check(await waitFor(async () => ann.has(/ERROR not_allowed/), 5000), 'moderator cannot clear the queue (host only)')
   await annRow.locator('[data-testid=set-mod]').click()
   check(await waitFor(async () => ann.has(/ROLE guest/), 5000), 'host revokes the moderator role')
+  await closeOverlays()
   await waitFor(async () => (await hostTime()) > 6, 15000)
-  await page.click('[data-testid=ctl-restart]')
+  await adminClick('ctl-restart')
   check(await waitFor(async () => { const t = await hostTime(); return t >= 0 && t < 4 }, 8000), 'host Restart button starts the song over')
 
   // 9. Songs-per-person limit, lock, pause
+  await admin()
   await page.selectOption('[data-testid=ctl-song-limit]', '1')
   ann.say('find bruno mars uptown funk')
   check(await waitFor(async () => ann.has(/ERROR cap_reached/), 10000), 'limit 1 blocks a guest who already has 1 waiting')
   await page.selectOption('[data-testid=ctl-song-limit]', '0')
+  await closeOverlays()
   await page.keyboard.press('l')
   ann.say('find bruno mars treasure')
   check(await waitFor(async () => ann.has(/ERROR queue_locked/), 10000), 'L locks the queue (guest add rejected)')
   await page.keyboard.press('l')
-  await page.click('[data-testid=ctl-pause]')
+  await adminClick('ctl-pause')
   check(await waitFor(async () => bob.has(/\(paused\)/), 5000), 'pause reaches guests')
   await page.click('[data-testid=ctl-pause]')
+  await closeOverlays()
 
   // 10. QR toggle and clean stream
   await page.keyboard.press('q')
@@ -157,7 +170,7 @@ try {
   await page.keyboard.press('q')
   check(qrHidden && (await waitFor(async () => (await page.locator('[data-testid=join-panel]').count()) === 1, 2000)), 'Q shows/hides the QR code')
   await page.keyboard.press('h')
-  check((await page.locator('[data-testid=host-controls]').count()) === 0, 'H hides controls (clean stream)')
+  check((await page.locator('[data-testid=host-toolbar]').count()) === 0 && (await page.locator('[data-testid=drag-handle]').count()) === 0, 'H hides the toolbar and row buttons (clean stream)')
   await shot('4-clean-stream.png')
   await page.keyboard.press('h')
 
@@ -172,29 +185,71 @@ try {
   check((await activeCode()) === code && (await nowTitle()) === before.title, 'refresh keeps the same party and song', before.title ?? '')
   check((resumedAt ?? 0) >= before.t - 2, 'refresh resumes at the server position', `before=${before.t.toFixed(1)}s after=${resumedAt?.toFixed(1)}s`)
 
-  // 11b. Playlist import (host only): a public YouTube Music playlist lands in the queue
+  // 11b. Playlist import (host only, Admin Panel): a public YouTube Music playlist lands in the queue
   const before11b = await rows.count()
-  await page.keyboard.press('a')
+  await admin()
   await page.fill('[data-testid=import-url]', 'https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i')
   await page.click('[data-testid=import-submit]')
   const imported = await waitFor(async () => (await page.getByText(/Added \d+ songs from/).count()) > 0, 40000)
   const toastText = imported ? await page.getByText(/Added \d+ songs from/).first().textContent() : ''
-  await page.keyboard.press('Escape')
+  await closeOverlays()
   const after11b = await waitFor(async () => { const n = await rows.count(); return n >= before11b + 40 ? n : null }, 10000)
   check(imported && after11b, 'host imports a YouTube Music playlist', `${toastText} · queue ${before11b} -> ${await rows.count()}`)
+  await shot('5-imported.png')
+
+  // 11b'. Vote-first priority: imports start at 0 votes and the importer (host) can't vote them;
+  // order is votes, then tier (requests/imports before autoplay).
+  const snapshot = () => page.$$eval('[data-testid=queue-item]', (els) => els.map((e) => ({
+    title: e.dataset.title, votes: Number(e.dataset.votes), imported: e.dataset.imported === 'true', autoplay: e.dataset.autoplay === 'true',
+    pinned: e.dataset.pinned === 'true', dim: e.dataset.dim === 'true', locked: e.querySelector('[data-testid=vote-button]')?.getAttribute('data-locked') === 'true',
+  })))
+  let q = await snapshot()
+  const imports = q.filter((r) => r.imported)
+  check(imports.length > 40 && imports.every((r) => r.votes === 0 && r.locked), 'imports start at 0 votes and the host\'s vote button is locked on them', `${imports.length} imports`)
+  const sortedOk = (rows) => rows.filter((r) => !r.pinned).every((r, i, a) => i === 0 || a[i - 1].votes > r.votes || (a[i - 1].votes === r.votes && (!a[i - 1].autoplay || r.autoplay)))
+  check(sortedOk(q), 'queue is ordered by votes, then requests/imports before autoplay')
+  // A guest votes for the last import: it jumps above every 0-vote song.
+  const target = imports[imports.length - 1].title
+  await waitFor(async () => bob.lines().some((l) => /^\s+\d+\) /.test(l) && l.includes(target)), 5000)
+  const line = bob.lines().filter((l) => /^\s+\d+\) /.test(l)).reverse().find((l) => l.includes(target))
+  bob.say(`vote ${line?.trim().split(')')[0]}`)
+  const jumped = await waitFor(async () => {
+    const rows = await snapshot()
+    const i = rows.findIndex((r) => r.title === target)
+    const firstZero = rows.findIndex((r) => r.votes === 0 && !r.pinned)
+    return i >= 0 && rows[i].votes === 1 && i < firstZero ? i + 1 : null
+  }, 8000)
+  check(jumped, 'a guest\'s vote lifts an import above every 0-vote song', `${target} -> #${jumped}`)
+  // The host upvotes an autoplay song: it passes the 0-vote imports and is no longer dimmed.
+  q = await snapshot()
+  const auto = q.find((r) => r.autoplay && r.votes === 0)
+  if (auto) {
+    await page.locator(`[data-testid=queue-item][data-title="${auto.title.replace(/"/g, '\\"')}"] [data-testid=vote-button]`).click()
+    const passed = await waitFor(async () => {
+      const rows = await snapshot()
+      const i = rows.findIndex((r) => r.title === auto.title)
+      const firstZeroImport = rows.findIndex((r) => r.imported && r.votes === 0)
+      return i >= 0 && rows[i].votes === 1 && !rows[i].dim && i < firstZeroImport ? i + 1 : null
+    }, 8000)
+    check(passed, 'an upvoted autoplay song passes 0-vote imports and loses the dim', `${auto.title} -> #${passed}`)
+  } else {
+    fail('an upvoted autoplay song passes 0-vote imports and loses the dim', 'no autoplay row in the queue')
+  }
+  check(sortedOk(await snapshot()), 'order still votes → tier after the votes')
 
   // 11c. Clear queue (host only, with confirmation): empty, autoplay waits for the next song
-  await page.click('[data-testid=ctl-clear]')
+  await adminClick('ctl-clear')
   await page.click('[data-testid=confirm-dialog] button:last-child')
   const cleared = await waitFor(async () => (await rows.count()) === 0, 5000)
   await sleep(2500)
   const stayedEmpty = (await rows.count()) === 0
   check(cleared && stayedEmpty, 'Clear queue empties it, and autoplay holds')
-  await page.click('[data-testid=ctl-skip]')
+  await adminClick('ctl-skip')
+  await closeOverlays()
   check(await waitFor(async () => (await rows.count()) > 0, 25000), 'autoplay comes back after the next song')
 
   // 12. End party -> everyone sees it; "Start a new party" creates a new one
-  await page.click('[data-testid=ctl-end]')
+  await adminClick('ctl-end')
   await page.click('[data-testid=confirm-dialog] button:last-child')
   const ended = await waitFor(async () => (await page.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'room_closed', 5000)
   check(ended && (await waitFor(async () => ann.has(/ROOM CLOSED/) && bob.has(/ROOM CLOSED/), 5000)), 'End party closes it for everyone')

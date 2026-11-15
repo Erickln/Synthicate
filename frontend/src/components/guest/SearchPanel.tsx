@@ -3,7 +3,7 @@ import { formatDuration } from '../../lib/format'
 import { addBlockReason, songStatus, type BlockReason } from '../../lib/guest'
 import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
-import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
+import { CheckIcon, CloseIcon, LockIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
 
 export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
@@ -22,7 +22,7 @@ export function SearchBar({ value, onChange, autoFocus }: { value: string; onCha
         autoCorrect="off"
         spellCheck={false}
         data-testid="search-input"
-        className="w-full rounded-2xl bg-surface-2 py-3.5 pl-12 pr-12 text-base outline-none placeholder:text-muted focus:ring-2 focus:ring-accent [&::-webkit-search-cancel-button]:hidden"
+        className="glass w-full rounded-2xl py-3.5 pl-12 pr-12 text-base outline-none placeholder:text-muted focus:ring-2 focus:ring-accent [&::-webkit-search-cancel-button]:hidden"
       />
       {value && (
         <button
@@ -72,11 +72,11 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
       {message && <p className="px-1 py-6 text-center text-muted">{message}</p>}
       <ul className={`flex flex-col gap-2 ${search.status === 'loading' ? 'opacity-50' : ''}`}>
         {search.results.map((song) => (
-          <li key={song.videoId} className="flex items-center gap-3 rounded-xl bg-surface p-2.5" data-testid="search-result" data-title={song.title} data-kind={song.kind}>
+          <li key={song.videoId} className="flex items-center gap-3 rounded-2xl bg-surface p-2.5" data-testid="search-result" data-title={song.title} data-kind={song.kind}>
             {song.thumbnail ? (
-              <img src={song.thumbnail} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" loading="lazy" />
+              <img src={song.thumbnail} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" loading="lazy" />
             ) : (
-              <div className="h-12 w-12 shrink-0 rounded-md bg-surface-2" />
+              <div className="h-12 w-12 shrink-0 rounded-xl bg-surface-2" />
             )}
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 truncate font-semibold">
@@ -127,7 +127,7 @@ function ResultAction({
   onToggleVote: (item: QueueItem) => void
 }) {
   const status = songStatus(song, queue, nowPlaying)
-  const base = 'flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold disabled:cursor-not-allowed'
+  const base = 'flex min-h-11 shrink-0 items-center gap-1.5 rounded-2xl px-4 text-sm font-semibold disabled:cursor-not-allowed'
 
   if (status.kind === 'playing') {
     return (
@@ -139,6 +139,14 @@ function ResultAction({
   if (status.kind === 'queued') {
     const { item } = status
     const busy = isPending(item.id)
+    if (item.canVote === false) {
+      return (
+        <button disabled title={t.queue.importLocked} className={`${base} bg-surface-2 text-muted`} data-testid="result-action" data-state="import-locked">
+          <LockIcon className="h-4 w-4" />
+          {t.queue.playlist} {item.votes}
+        </button>
+      )
+    }
     return (
       <button
         onClick={() => onToggleVote(item)}
@@ -172,7 +180,7 @@ function ResultAction({
     <button
       onClick={() => onAdd(song)}
       disabled={busy}
-      className={`${base} bg-accent text-white hover:bg-accent-2 disabled:opacity-60`}
+      className={`${base} bg-accent-grad text-white hover:brightness-110 disabled:opacity-60`}
       data-testid="result-action"
       data-state="add"
     >

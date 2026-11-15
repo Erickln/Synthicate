@@ -64,7 +64,8 @@ What this means for each phase:
   - **Restart song** (host or moderator, `R`). The Host player follows server-commanded timeline changes (moderator pause/resume, restarts) when it's more than 2 s off.
   - **Clear queue** (host only, with confirmation). It empties the queue, and autoplay holds until the next song starts or someone requests a song.
   - **Accept music videos** (host only). When off, video requests are rejected (`videos_disabled`), radio and import skip videos, and queued videos stay.
-  - **Playlist import** (host only): a public YouTube Music playlist, up to 200 tracks, added as host requests ("Host pick") in playlist order. Auto-generated `RDCLAK…` mixes need sign-in and fail with `import_failed`.
+  - **Playlist import** (host only): a public YouTube Music playlist, up to 200 tracks, added in playlist order. Auto-generated `RDCLAK…` mixes need sign-in and fail with `import_failed`.
+  - **Imports (Phase 10)** start with **0 votes** and are marked `imported` (badge "Playlist"). **The importer can't vote for them**: `toggle_vote` and re-adding (add-as-upvote) answer `cannot_vote_import`, and the DTO's `canVote` is false for that viewer, so the UI locks the button. Everyone else, moderators included, votes normally.
 - **Listen-along (Phase 8):** every guest plays the music on their own device by default, synced to the host's timeline.
   - The opt-out button reads "Do not listen on this device". Volume is per device and never sent anywhere.
   - Guest playback failures (ads without Premium, blocked videos, stream errors) are handled **only on that device**, with a quiet status line. Guest players never send messages.
@@ -76,7 +77,7 @@ What this means for each phase:
 - Rooms expire 12 h after creation or last activity. The Host can close a room manually.
 - Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
 - Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. **Song limit (Phase 7):** the host sets "songs per person" (∞ / 1 / 2 / 3 / 5 / 10), **default ∞**. Lowering it never removes songs; it only blocks new adds. The host is exempt.
-- **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt` → insertion order (`seq`).
+- **Sort order (Phase 10, vote-first):** votes desc → tier (requests and imports before autoplay) → the adder with the fewest songs played so far → oldest `addedAt` → insertion order (`seq`) → id. So an **upvoted autoplay song passes 0-vote requests and imports**; voting doesn't turn it into a request. Pins still override (below).
 - **Pins (Phase 7):** a song the host drags is **pinned to that slot**. Votes still count but don't move it, and the unpinned songs fill around it.
   - A pinned slot moves up as songs play (`PinSlot` = "N songs from now").
   - Collisions push the other pin down one.
@@ -105,7 +106,9 @@ Song      = { videoId, title, artist, thumbnail, durationSeconds, kind: "song" |
 QueueItem = { id, song: Song, addedBy: { publicId, nickname? } | null /* null = autoplay */,
               votes: number, votedByMe: boolean, addedByMe: boolean,
               isAutoplay: boolean, addedAt: string /* ISO */,
-              byHost: boolean /* "Host pick" */, pinned: boolean /* "Pinned by host" */ }
+              byHost: boolean /* "Host pick" */, pinned: boolean /* "Pinned by host" */,
+              imported: boolean /* from a playlist import ("Playlist") */,
+              canVote: boolean /* false only for whoever imported it (Phase 10) */ }
 ```
 
 **Guest IDs are secret.** They work as credentials, since they carry a guest's votes and songs. Other clients only ever see `publicId`, the first 12 hex characters of `sha256(roomCode + ":" + guestId)`.
@@ -273,14 +276,21 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 - **Guest view** (`pages/JoinPage.tsx`, `components/guest/*`, `hooks/useSongSearch.ts`, `lib/guest.ts`):
   - **Nickname:** an optional step on the first visit (Skip = anonymous); change it from the header, which reconnects.
   - **Search:** debounced 350 ms, min 2 characters, stale requests aborted, cached per query.
-  - **Search result button:** Add / In queue · Vote / Voted / Playing now. It's disabled with a reason at the 3-song cap or when the queue is locked; voting is never blocked.
+  - **Search result button:** Add / In queue · Vote / Voted / Playing now / Videos off, plus a locked "Playlist" for the importer of an imported song. It's disabled with a reason at the song limit or when the queue is locked; voting is never blocked.
   - **Queue:** big vote toggles, with "You" and a highlight on your own songs.
   - **Banners:** host away (after the server's grace) and queue locked.
   - **Pending state:** a button stays pending until the next `queue_updated` or the error with its `requestId`, derived without effects.
   - **Layout:** phones get one column, and search results temporarily replace the queue. At ≥1024 px it's two columns (search | queue).
   - **Mobile:** 16 px inputs (no iOS zoom), safe-area padding, tap targets ≥ 44 px.
-- **Host queue control (Phase 7):** while controls are visible (`H`), Up next is the full drag-and-drop list (`components/host/SortableQueue.tsx`, `@dnd-kit`), updated optimistically via `lib/queueOrder.ts` until the server echo, with Unpin, remove and ban per row. **Add song** (`A`) opens `AddSongDrawer` (the guest search components, never blocked). The controls bar has a **Songs per person** select. In clean mode the stream shows the read-only top 8 with pin and host icons.
-- **Host shortcuts:** `Q` show/hide QR · `A` add song · `S` skip · `P` pause/resume · `L` lock · `H` hide controls (clean stream).
+- **Host queue control (Phase 7):** while controls are visible (`H`), Up next is the full drag-and-drop list (`components/host/SortableQueue.tsx`, `@dnd-kit`), updated optimistically via `lib/queueOrder.ts` until the server echo, with votes, Unpin, remove and ban per row. **Add song** (`A`) opens `AddSongDrawer` (the guest search components, never blocked). In clean mode the queue is read-only (vote counts, no buttons).
+- **UI redesign (Phase 10), PC first:**
+  - **Theme** (`src/index.css`): dark glass. Translucent surface tokens, `glass` / `glass-strong` utilities (backdrop blur), a pink→violet `bg-accent-grad`, and `<Backdrop>` (`components/ui/overlay.tsx`): the current song's art, blurred, behind the whole page. `lib/format.ts` `largeArt()` asks for bigger art.
+  - **Shared pieces** (`components/ui/`): `Hero.tsx` (`NowPlayingInfo`, `HeroArt`), `queue.tsx` (`QueueRow`, `VoteButton`, `ItemBadges`), `overlay.tsx` (`Modal`, `Drawer`, `BarButton`, `Backdrop`). **Autoplay rows** carry a radio icon and are **dimmed while at 0 votes** (`data-dim`). The **vote button** is locked (padlock) when `canVote` is false.
+  - **Admin Panel** (`components/AdminPanel.tsx`): one modal with every control, grouped Playback (Skip, Pause, Restart) · Queue (Lock, Clear, Songs per person, Accept videos) · Import (playlist URL) · Share (QR, Copy public link) · Party (Clean stream, End party). Host buttons are `ctl-*`; moderators get the same modal with only their controls (`mod-*`).
+  - **People** are in a right-side drawer (`PeopleDrawer`), opened by "People (N)" in the header (host: promote/revoke).
+  - **Host** (`pages/HostPage.tsx`) is tuned for a **half-width window (~10.5:9)**. Between 768 and 1280 px the player and now-playing sit side by side above a scrolling queue. At ≥1280 px it's two columns (player and info | queue). The toolbar has People, Admin and Add song. The QR shows as a corner card.
+  - **Guest:** at ≥1024 px two columns (hero, search | queue), stacked on phones. The hero shows big art when not listening, or the player when listening, plus the large volume control.
+- **Host shortcuts:** `A` add song · `M` Admin Panel · `S` skip · `R` restart · `P` pause/resume · `L` lock · `Q` show/hide QR · `H` clean stream (hides the toolbar and row buttons). Ignored while typing or while a panel, drawer or dialog is open.
 - **Env** (`frontend/.env.example`): `VITE_BACKEND_URL` (dev proxy target), and `VITE_PUBLIC_URL` (base URL for the QR/join link, e.g. the tunnel URL; empty = page origin).
 - **e2e hook:** in dev builds only, `window.__djHost` exposes `seekNearEnd()` and `lastState()` so `frontend/e2e/host.e2e.mjs` can trigger a real ENDED event. Vite strips it from production builds (verified: absent from `dist`).
 - **Phone test (manual):**
@@ -299,7 +309,7 @@ Each service's commands are filled in as that phase lands.
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
-| **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (41 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (46 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
+| **e2e (Host + Guest + Layout)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (47 checks):** vote order, **vote-first priority (imports at 0 votes with the host's vote locked, a guest vote lifts an import, an upvoted autoplay song passes 0-vote imports and loses its dim)**, Admin Panel controls, people drawer, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (47 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party, the moderator Admin Panel. **Layout (13 checks):** the Host at 1050×900 (half width: side-by-side hero above a queue with ≥3 visible rows, no horizontal scroll) and 1920×1080 (two columns), guests at 1440×900 (two columns) and 390×844 (stacked), Admin Panel, people drawer and clean stream. Screenshots in `frontend/e2e/artifacts/` | — |
 | **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts the **Cloudflare quick tunnel**, then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 
@@ -316,8 +326,9 @@ Each service's commands are filled in as that phase lands.
 | 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 | 8 | **Single room + listen-along**: no codes, auto-start, guests play on their own device in sync, local volume, YouTube Music catalog, 10-song autoplay buffer, QR toggle | ✅ |
 | 9 | **Roles + host tools**: moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, Copy public link | ✅ |
+| 10 | **Vote-first queue + redesign**: votes → tier → fairness → time; imports at 0 votes (the importer can't vote them); PC-first dark glass UI with hero, Admin Panel, people drawer | ✅ |
 
-**Status:** Phases 0–9 done (Phase 9 = roles and moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, QR hidden by default, Copy public link). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
+**Status:** Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports the importer can't vote, PC-first glass redesign with Admin Panel and people drawer). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
 
 **Maintenance checks:** `cd backend && go run golang.org/x/vuln/cmd/govulncheck@latest ./...`, `cd frontend && npm audit --omit=dev`, `search-service/.venv/bin/pip-audit -r search-service/requirements.txt`.
 

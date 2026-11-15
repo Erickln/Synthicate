@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
+import { AdminPanel } from '../components/AdminPanel'
 import { EndScreen, Toasts, WaitingScreen } from '../components/common'
-import { Banners, GuestHeader, NicknamePrompt, NowPlayingCard } from '../components/guest/GuestChrome'
+import { Banners, GuestHeader, NicknamePrompt } from '../components/guest/GuestChrome'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
-import { ModeratorPanel } from '../components/guest/ModeratorPanel'
-import { PeopleList } from '../components/PeopleList'
+import { PeopleDrawer } from '../components/PeopleList'
+import { HeroArt, NowPlayingInfo } from '../components/ui/Hero'
+import { Backdrop } from '../components/ui/overlay'
 import { QueueList } from '../components/guest/QueueList'
 import { SearchBar, SearchResults } from '../components/guest/SearchPanel'
 import { VolumeControl } from '../components/media'
@@ -83,6 +85,8 @@ function GuestRoom({
   const isMod = role === 'moderator'
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState(false)
+  const [overlay, setOverlay] = useState<'people' | 'admin' | null>(null)
+  const closeOverlay = useCallback(() => setOverlay(null), [])
   const [pending, setPending] = useState<Record<string, Pending>>({})
   const [listening, setListening] = useState(getListenPref)
   const [volume, setVolume] = useLocalVolume()
@@ -127,22 +131,42 @@ function GuestRoom({
     })
   }
 
+  const current = nowPlaying?.id ?? ''
+  const art = listening ? null : <HeroArt item={nowPlaying} className="h-32 w-32 sm:h-40 sm:w-40 xl:h-48 xl:w-48" />
+
   return (
     <div className="min-h-full pb-[env(safe-area-inset-bottom)]" data-testid="guest-page" data-room={code}>
-      <GuestHeader status={status} nickname={nickname} onRename={() => setRenaming(true)} />
+      <Backdrop art={nowPlaying?.song.thumbnail} />
+      <GuestHeader
+        status={status}
+        nickname={nickname}
+        onRename={() => setRenaming(true)}
+        people={roster.length}
+        onPeople={() => setOverlay('people')}
+        onAdmin={isMod ? () => setOverlay('admin') : undefined}
+      />
 
-      <main className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-6 lg:p-6" data-testid="guest-layout">
+      <main className="mx-auto grid max-w-7xl gap-5 p-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-start lg:gap-6 lg:p-6" data-testid="guest-layout">
         <div className="flex min-w-0 flex-col gap-4">
           <Banners hostAway={synced && online && !hostConnected} locked={locked} />
 
-          <section className="flex flex-col gap-3 rounded-2xl bg-surface p-3" data-testid="player-card" data-listening={listening}>
+          <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card" data-listening={listening}>
             {listening && <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} />}
-            <NowPlayingCard item={nowPlaying} paused={paused} queued={queue.length} compact={listening} />
-            <div className="flex flex-wrap items-center gap-2">
-              {listening && <VolumeControl volume={volume} onChange={setVolume} className="min-w-40 flex-1" />}
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+              {art}
+              <NowPlayingInfo
+                item={nowPlaying}
+                paused={paused}
+                empty={queue.length > 0 ? t.guest.waitingForHost : t.guest.nothingPlaying}
+                testid="guest-now-playing"
+                titleTestid="guest-now-title"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {listening && <VolumeControl volume={volume} onChange={setVolume} large className="min-w-52 flex-1" />}
               <button
                 onClick={toggleListening}
-                className={`min-h-11 rounded-xl px-4 text-sm font-semibold ${listening ? 'bg-surface-2 text-muted hover:bg-line hover:text-ink' : 'bg-accent text-white hover:bg-accent-2'}`}
+                className={`min-h-12 rounded-2xl px-5 text-sm font-semibold transition ${listening ? 'bg-surface-2 text-muted hover:bg-white/12 hover:text-ink' : 'bg-accent-grad text-white shadow-lg shadow-accent/25 hover:brightness-110'}`}
                 data-testid="listen-toggle"
               >
                 {listening ? t.listen.stop : t.listen.start}
@@ -150,9 +174,7 @@ function GuestRoom({
             </div>
           </section>
 
-          {isMod && <ModeratorPanel send={send} nowPlaying={nowPlaying} paused={paused} locked={locked} songLimit={songLimit} />}
-
-          <div className="sticky top-[4.25rem] z-10 -mx-4 bg-bg/90 px-4 py-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0">
+          <div className="sticky top-[4.5rem] z-10 -mx-4 px-4 py-1 lg:static lg:mx-0 lg:p-0">
             <SearchBar value={query} onChange={setQuery} />
           </div>
           <p className={`px-1 text-sm ${atLimit ? 'text-warn' : 'text-muted'}`} data-testid="pending-count" data-count={mine} data-limit={songLimit}>
@@ -173,13 +195,26 @@ function GuestRoom({
         </div>
 
         <div className={`min-w-0 ${searching ? 'hidden lg:block' : ''}`}>
-          <div className="flex flex-col gap-4">
-            <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
-            <PeopleList users={roster} myPublicId={publicId} canManage={false} collapsible />
-          </div>
+          <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
         </div>
       </main>
 
+      {overlay === 'people' && <PeopleDrawer users={roster} myPublicId={publicId} canManage={false} onClose={closeOverlay} />}
+      {overlay === 'admin' && isMod && (
+        <AdminPanel
+          onClose={closeOverlay}
+          disabled={!online}
+          hasSong={!!nowPlaying}
+          paused={paused}
+          locked={locked}
+          songLimit={songLimit}
+          onSkip={() => send('host_skip', { currentItemId: current })}
+          onPauseToggle={() => send(paused ? 'host_resume' : 'host_pause', {})}
+          onRestart={() => send('host_restart_song', { currentItemId: current })}
+          onLockToggle={() => send('host_lock_queue', { locked: !locked })}
+          onSongLimit={(limit) => send('host_set_song_limit', { limit })}
+        />
+      )}
       {renaming && (
         <NicknamePrompt
           initial={nickname}

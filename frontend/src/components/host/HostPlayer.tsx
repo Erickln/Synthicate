@@ -234,7 +234,7 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
 
   return (
     <>
-      <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black" data-testid="player" data-sound-blocked={soundBlocked}>
+      <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl shadow-black/50" data-testid="player" data-sound-blocked={soundBlocked}>
         <YouTube className="yt-fill" opts={PLAYER_OPTS} onReady={onReady} onStateChange={onStateChange} onError={onError} />
         {!nowPlaying && (
           <div className="absolute inset-0 flex items-center justify-center bg-surface text-2xl text-muted">{t.host.nothingPlaying}</div>

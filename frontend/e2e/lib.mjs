@@ -127,3 +127,34 @@ export async function dragTo(page, source, target) {
   await sleep(200)
   await page.mouse.up()
 }
+
+// Host and moderator controls live in the Admin Panel (a modal); the people list in a drawer.
+const isOpen = async (page, testid) => (await page.locator(`[data-testid=${testid}]`).count()) > 0
+
+/** Opens the Admin Panel if it isn't open. */
+export async function openAdmin(page) {
+  if (!(await isOpen(page, 'admin-panel'))) await page.click('[data-testid=admin-open]')
+  await page.waitForSelector('[data-testid=admin-panel]')
+}
+
+/** Clicks a control in the Admin Panel (opening it first). The panel stays open. */
+export async function adminClick(page, testid) {
+  await openAdmin(page)
+  await page.click(`[data-testid=${testid}]`)
+}
+
+/** Opens the people drawer if it isn't open. */
+export async function openPeople(page) {
+  if (!(await isOpen(page, 'people-drawer'))) await page.click('[data-testid=people-open]')
+  await page.waitForSelector('[data-testid=people-drawer]')
+}
+
+/** Closes any open panel/drawer (Escape), so keyboard shortcuts and the page work again. */
+export async function closeOverlays(page) {
+  for (const id of ['admin-panel', 'people-drawer', 'add-song-drawer']) {
+    if (await isOpen(page, id)) {
+      await page.keyboard.press('Escape')
+      await waitFor(async () => !(await isOpen(page, id)), 2000)
+    }
+  }
+}

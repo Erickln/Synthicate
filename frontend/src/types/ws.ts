@@ -27,6 +27,8 @@ export interface QueueItem {
   addedAt: string
   byHost: boolean // "Host pick"
   pinned: boolean // "Pinned by host": holds its slot regardless of votes
+  imported: boolean // from a playlist import ("Playlist"): starts at 0 votes
+  canVote: boolean // false only for whoever imported it
 }
 
 // ---- Client -> server ----
@@ -102,6 +104,7 @@ export type ErrorCode =
   | 'not_host'
   | 'not_allowed'
   | 'videos_disabled'
+  | 'cannot_vote_import'
   | 'invalid_playlist'
   | 'import_failed'
   | 'queue_locked'

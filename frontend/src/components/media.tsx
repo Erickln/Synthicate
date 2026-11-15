@@ -18,30 +18,49 @@ export function KindBadge({ song }: { song: Song }) {
   )
 }
 
-/** This device's volume (local only, never sent to the server). */
-export function VolumeControl({ volume, onChange, className = '' }: { volume: VolumeState; onChange: (v: VolumeState) => void; className?: string }) {
+/** This device's volume (local only, never sent to the server). `large` is the hero's big control. */
+export function VolumeControl({
+  volume,
+  onChange,
+  className = '',
+  large = false,
+}: {
+  volume: VolumeState
+  onChange: (v: VolumeState) => void
+  className?: string
+  large?: boolean
+}) {
   const muted = volume.muted || volume.level === 0
+  const shown = volume.muted ? 0 : volume.level
   return (
-    <div className={`flex items-center gap-2 ${className}`} data-testid="volume-control">
+    <div className={`flex items-center gap-3 ${className}`} data-testid="volume-control">
       <button
         onClick={() => onChange({ ...volume, muted: !volume.muted, level: volume.level || 50 })}
         aria-label={muted ? t.media.unmute : t.media.mute}
         title={muted ? t.media.unmute : t.media.mute}
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted hover:bg-surface-2 hover:text-ink"
+        className={`flex shrink-0 items-center justify-center rounded-2xl transition ${
+          large ? 'h-12 w-12 bg-surface-2 text-ink hover:bg-white/15' : 'h-11 w-11 text-muted hover:bg-surface-2 hover:text-ink'
+        } ${muted ? 'text-accent-2' : ''}`}
         data-testid="mute-toggle"
       >
-        {muted ? <MuteIcon className="h-5 w-5" /> : <SpeakerIcon className="h-5 w-5" />}
+        {muted ? <MuteIcon className={large ? 'h-6 w-6' : 'h-5 w-5'} /> : <SpeakerIcon className={large ? 'h-6 w-6' : 'h-5 w-5'} />}
       </button>
       <input
         type="range"
         min={0}
         max={100}
-        value={volume.muted ? 0 : volume.level}
+        value={shown}
         onChange={(e) => onChange({ level: Number(e.target.value), muted: false })}
         aria-label={t.media.volume}
-        className="h-2 w-full min-w-24 cursor-pointer accent-accent"
+        className={`range-lg w-full min-w-24 cursor-pointer ${large ? 'h-2.5' : ''}`}
+        style={{ '--fill': `${shown}%` } as React.CSSProperties}
         data-testid="volume-slider"
       />
+      {large && (
+        <span className="w-9 shrink-0 text-right text-sm font-semibold tabular-nums text-muted" data-testid="volume-value">
+          {shown}
+        </span>
+      )}
     </div>
   )
 }

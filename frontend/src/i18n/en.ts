@@ -87,6 +87,35 @@ export const en = {
     cancel: 'Cancel',
   },
 
+  queue: {
+    playlist: 'Playlist',
+    importLocked: 'You imported this song. Only others can vote it up.',
+    requestedBy: 'Requested by',
+    autoplayNote: 'Autoplay picks are dimmed until someone votes for them.',
+    counts: (requests: number, autoplay: number) => `${requests} requested · ${autoplay} autoplay`,
+    importNote: 'Imported songs start with 0 votes, and you can’t vote for them. Guests’ requests come first until someone votes an import up.',
+  },
+
+  admin: {
+    open: 'Admin',
+    title: 'Admin panel',
+    modTitle: 'Moderator controls',
+    playback: 'Playback',
+    queue: 'Queue',
+    import: 'Import',
+    share: 'Share',
+    party: 'Party',
+    shortcutsTitle: 'Keyboard shortcuts',
+    shortcuts: 'A add · M admin · S skip · R restart · P pause · L lock · Q QR · H clean stream',
+    cleanStream: 'Clean stream (H)',
+    cleanHint: 'Hides the toolbar and row buttons so only the music shows on the stream. Press H to bring them back.',
+  },
+
+  people: {
+    open: (n: number) => `People (${n})`,
+    title: 'People here',
+  },
+
   session: {
     waitingTitle: 'Waiting for the party to start',
     waitingHint: 'The host hasn’t started yet. This page joins automatically.',
@@ -212,6 +241,7 @@ export const en = {
     not_host: 'Only the host can do that.',
     not_allowed: 'Only the host can do that.',
     videos_disabled: 'The host turned off music videos. Pick the song version.',
+    cannot_vote_import: "You imported this song, so you can't vote for it.",
     invalid_playlist: 'That doesn’t look like a YouTube Music playlist link.',
     import_failed: 'Couldn’t import that playlist.',
     queue_locked: 'The host locked the queue.',

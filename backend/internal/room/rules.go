@@ -39,6 +39,7 @@ const (
 	CodeInvalidSong    = "invalid_song"
 	CodeInvalidLimit   = "invalid_message"
 	CodeVideosDisabled = "videos_disabled"
+	CodeCannotVoteImp  = "cannot_vote_import"
 )
 
 // RuleError is a rejected action with a client-facing code.
@@ -115,6 +116,9 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 	if i := r.indexByVideo(s.VideoID); i >= 0 {
 		it := &r.Queue[i]
 		if !it.IsAutoplay {
+			if it.ImportedBy(a.GuestID) {
+				return errImporterVote
+			}
 			if slices.Contains(it.Voters, a.GuestID) {
 				return ruleErr(CodeAlreadyVoted, "you already voted for that song")
 			}
@@ -209,6 +213,9 @@ func (r *Room) ToggleVote(guestID, itemID string) (bool, error) {
 		return false, ruleErr(CodeItemNotFound, "that song is no longer in the queue")
 	}
 	it := &r.Queue[i]
+	if it.ImportedBy(guestID) {
+		return false, errImporterVote
+	}
 	voted := false
 	if j := slices.Index(it.Voters, guestID); j >= 0 {
 		it.Voters = slices.Delete(it.Voters, j, j+1)
@@ -230,9 +237,13 @@ func (r *Room) RemoveItem(itemID string) error {
 	return nil
 }
 
-// SortQueue lays out the queue. Unpinned songs are ordered by: real requests before autoplay,
-// votes desc, the adder with the fewest songs played so far (fairness), oldest first, insertion
-// order. Songs the host pinned keep their slot no matter the votes; unpinned songs fill around them.
+// errImporterVote: playlist imports start at 0 votes and the importer can't vote them up, so a
+// big import can't crowd out guests' requests.
+var errImporterVote = ruleErr(CodeCannotVoteImp, "you imported this song, so you can't vote for it")
+
+// SortQueue lays out the queue. Unpinned songs are ordered by: votes desc, then the tier (real
+// requests and imports before autoplay), the adder with the fewest songs played so far (fairness),
+// oldest first, insertion order. So an upvoted autoplay song passes 0-vote requests. Songs the host pinned keep their slot no matter the votes; unpinned songs fill around them.
 func (r *Room) SortQueue() {
 	var pinned, free []QueueItem
 	for _, it := range r.Queue {
@@ -265,11 +276,11 @@ func (r *Room) SortQueue() {
 }
 
 func (r *Room) voteLess(a, b *QueueItem) bool {
-	if a.IsAutoplay != b.IsAutoplay {
-		return !a.IsAutoplay
-	}
 	if va, vb := len(a.Voters), len(b.Voters); va != vb {
 		return va > vb
+	}
+	if a.IsAutoplay != b.IsAutoplay {
+		return !a.IsAutoplay
 	}
 	if pa, pb := r.playedBy(a), r.playedBy(b); pa != pb {
 		return pa < pb
@@ -523,13 +534,14 @@ func (r *Room) AddImported(songs []Song, a Actor, now time.Time, newID func() st
 			continue
 		}
 		r.Queue = append(r.Queue, QueueItem{
-			ID:      newID(),
-			Song:    s,
-			AddedBy: &Guest{GuestID: a.GuestID, Nickname: a.Nickname},
-			Voters:  []string{a.GuestID},
-			AddedAt: now,
-			Seq:     r.nextSeq(),
-			ByHost:  a.IsHost,
+			ID:       newID(),
+			Song:     s,
+			AddedBy:  &Guest{GuestID: a.GuestID, Nickname: a.Nickname},
+			Voters:   []string{}, // imports start at 0 votes; only other people can vote them up
+			AddedAt:  now,
+			Seq:      r.nextSeq(),
+			ByHost:   a.IsHost,
+			Imported: true,
 		})
 		added++
 	}

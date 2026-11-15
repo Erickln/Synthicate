@@ -1286,6 +1286,10 @@ func TestImportPlaylist(t *testing.T) {
 	h := e.host()
 	g := e.join("g", "")
 	h.send(TypeHostImport, ImportPayload{URL: "https://music.youtube.com/playlist?list=PL1234567890abcdef"}, "")
+	hq := h.expectQueue("host view", func(q QueueUpdatedPayload) bool { return len(q.Queue) >= 5 })
+	if it := hq.Queue[0]; !it.Imported || it.CanVote {
+		t.Fatalf("host view of an import: %+v", it)
+	}
 	var done ImportDonePayload
 	h.expectPayload(TypeImportDone, &done)
 	if done.Title != "Party Hits" || done.Added != 5 || done.Skipped != 3 {
@@ -1294,6 +1298,19 @@ func TestImportPlaylist(t *testing.T) {
 	q := g.expectQueue("imported", func(q QueueUpdatedPayload) bool { return len(q.Queue) >= 5 })
 	if !q.Queue[0].ByHost || q.Queue[0].Song.Title != "Song p00" {
 		t.Fatalf("imported order / host pick: %+v", q.Queue[0])
+	}
+	// Imports start at 0 votes; guests may vote, the importer (host) may not.
+	if it := q.Queue[0]; !it.Imported || it.Votes != 0 || !it.CanVote {
+		t.Fatalf("guest view of an import: %+v", it)
+	}
+	h.send(TypeToggleVote, ItemPayload{ItemID: hq.Queue[0].ID}, "hv")
+	if p := h.expectError(room.CodeCannotVoteImp); p.RequestID != "hv" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+	g.send(TypeToggleVote, ItemPayload{ItemID: hq.Queue[4].ID}, "")
+	q = g.expectQueue("guest vote", func(q QueueUpdatedPayload) bool { return len(q.Queue) > 0 && q.Queue[0].Votes == 1 })
+	if q.Queue[0].Song.Title != "Song p04" || !q.Queue[0].VotedByMe {
+		t.Fatalf("voted import goes first: %+v", q.Queue[0])
 	}
 	h.send(TypeHostImport, ImportPayload{URL: "https://example.com/nope"}, "bad")
 	if p := h.expectError(CodeInvalidPlaylist); p.RequestID != "bad" {

@@ -5,7 +5,7 @@
 // guests on phone viewports (ann, bob), a desktop guest, plus a CLI guest (carl).
 import { chromium, devices } from 'playwright-core'
 import { join } from 'node:path'
-import { BASE, OUT, activeCode, appErrors, cliGuest, dragTo, findChromium, reporter, sleep, startParty, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
+import { BASE, OUT, activeCode, adminClick, appErrors, closeOverlays, openAdmin, openPeople, cliGuest, dragTo, findChromium, reporter, sleep, startParty, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
 
 const { ok, fail, check, finish } = reporter('Guest view e2e')
 const phone = { ...devices['iPhone 13'] }
@@ -119,9 +119,10 @@ try {
   await ann.screenshot({ path: join(OUT, 'guest-phone-listening.png') })
 
   // 4. Host pause/resume reaches every guest player
-  await host.click('[data-testid=ctl-pause]')
+  await adminClick(host, 'ctl-pause')
   check(await waitFor(async () => (await listenStatus(ann)) === 'paused' && (await listenStatus(bob)) === 'paused', 8000), 'host pause pauses guest players')
   await host.click('[data-testid=ctl-pause]')
+  await closeOverlays(host)
   check(await waitFor(async () => (await listenStatus(ann)) === 'playing' && (await listenStatus(bob)) === 'playing', 10000), 'host resume resumes guest players')
   const dP = await settledDrift(host, ann)
   check(dP < 2.5, 'still in sync after pause/resume', `${dP.toFixed(2)}s`)
@@ -174,7 +175,8 @@ try {
 
   // 7b. Skipping (not just a natural end) also starts the new song on every guest
   const beforeSkip = await hostNow(host)
-  await host.click('[data-testid=ctl-skip]')
+  await adminClick(host, 'ctl-skip')
+  await closeOverlays(host)
   const skipTitle = await waitFor(async () => { const t = await hostNow(host); return t && t !== beforeSkip ? t : null }, 15000)
   const skipFollowed = await waitFor(async () => (await guestNow(ann)) === skipTitle && (await guestNow(bob)) === skipTitle, 10000)
   const skipPlaying = (await ensureListening(ann)) && (await ensureListening(bob))
@@ -197,12 +199,17 @@ try {
   check(optedOut && (await bob.locator('[data-testid=listen-player]').count()) === 0 && (await bob.textContent('[data-testid=listen-toggle]')).includes('Listen on this device'), 'opt-out removes the player and is remembered on this device')
 
   // 8b. People list (everyone sees it) + a phone guest promoted to moderator
-  check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-list]', 'data-count')) >= 3, 5000), 'guests see the people list', `${await bob.getAttribute('[data-testid=people-list]', 'data-count')} people`)
-  check(await waitFor(async () => (await bob.locator('[data-testid=person]').count()) >= 3, 3000), 'the people list is expanded for guests (no click needed)')
+  check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-open]', 'data-count')) >= 3, 5000), 'guests see the live people count', `${await bob.getAttribute('[data-testid=people-open]', 'data-count')} people`)
+  await openPeople(bob)
+  check(await waitFor(async () => (await bob.locator('[data-testid=person]').count()) >= 3, 3000), 'the people drawer lists everyone')
   check((await bob.locator('[data-testid=set-mod]').count()) === 0, 'only the host gets promote buttons')
+  await closeOverlays(bob)
+  await openPeople(host)
   const annRow = host.locator('[data-testid=person]').filter({ hasText: 'ann' })
   await annRow.locator('[data-testid=set-mod]').click()
-  check(await waitFor(async () => (await ann.locator('[data-testid=moderator-panel]').count()) === 1, 5000), 'promoted guest sees the moderator controls')
+  check(await waitFor(async () => (await ann.locator('[data-testid=admin-open]').count()) === 1, 5000), 'promoted guest gets the Admin button')
+  await openAdmin(ann)
+  check((await ann.getAttribute('[data-testid=admin-panel]', 'data-role')) === 'moderator', 'moderator Admin Panel opens')
   const hostOnlyControls = ['ctl-end', 'ctl-clear', 'ctl-qr', 'ctl-copy-url', 'ctl-accept-videos', 'import-url', 'set-mod']
   const leakedControls = []
   for (const id of hostOnlyControls) if ((await ann.locator(`[data-testid=${id}]`).count()) > 0) leakedControls.push(id)
@@ -216,20 +223,25 @@ try {
   const restarted = await waitFor(async () => { const t = await hostTime(host); return t >= 0 && t < 4 }, 8000)
   const annBack = await waitFor(async () => { const t = await guestTime(ann); return t >= 0 && t < 6 }, 8000)
   check(restarted && annBack, 'moderator restart: the song starts over for the host and guests')
+  await ann.screenshot({ path: join(OUT, 'guest-mod-admin.png') })
+  await closeOverlays(ann)
   const target = await ann.locator('[data-testid=guest-queue-item]').nth(2).getAttribute('data-title')
   await ann.locator('[data-testid=guest-queue-item]').nth(2).locator('[data-testid=mod-move-top]').click()
   check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').first().getAttribute('data-title')) === target, 5000), 'moderator moves a song to the top (pinned)', target ?? '')
   await annRow.locator('[data-testid=set-mod]').click()
-  check(await waitFor(async () => (await ann.locator('[data-testid=moderator-panel]').count()) === 0, 5000), 'host revokes: the moderator controls disappear')
+  check(await waitFor(async () => (await ann.locator('[data-testid=admin-open]').count()) === 0, 5000), 'host revokes: the moderator controls disappear')
+  await closeOverlays(host)
 
   // 8c. Accept music videos off (host): guests can't add video results
-  await host.click('[data-testid=ctl-accept-videos]')
+  await adminClick(host, 'ctl-accept-videos')
+  await closeOverlays(host)
   await ann.fill('[data-testid=search-input]', 'daft punk get lucky official video')
   await waitFor(async () => (await ann.getAttribute('[data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
   const vStates = await ann.$$eval('[data-testid=search-result][data-kind=video] [data-testid=result-action]', (els) => els.map((e) => e.dataset.state))
   check(vStates.length > 0 && vStates.every((s) => s === 'videos-off'), 'videos off: guests see video results disabled', `${vStates.length} videos`)
   await clearSearch(ann)
-  await host.click('[data-testid=ctl-accept-videos]')
+  await adminClick(host, 'ctl-accept-videos')
+  await closeOverlays(host)
 
   // 9. Queue: add-as-upvote and simultaneous votes from two phones
   await search(bob, 'daft punk get lucky') // already played/playing: pick another
@@ -258,6 +270,7 @@ try {
   await clearSearch(ann)
   const mine = Number(await ann.getAttribute('[data-testid=pending-count]', 'data-count'))
   check(mine >= 3 && (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '0', 'no default song limit', `${mine} waiting`)
+  await openAdmin(host)
   await host.selectOption('[data-testid=ctl-song-limit]', '2')
   const blocked = await search(ann, 'daft punk around the world')
   check(blocked.state === 'blocked-cap', 'host limit 2 blocks a guest over the limit', `state=${blocked.state}`)
@@ -266,6 +279,7 @@ try {
   await host.click('[data-testid=ctl-lock]')
   check(await waitFor(async () => (await bob.locator('[data-testid=banner-locked]').count()) === 1), 'lock: guests see the locked banner')
   await host.click('[data-testid=ctl-lock]')
+  await closeOverlays(host)
   await host.click('[data-testid=ctl-add]')
   await host.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
   await waitFor(async () => (await host.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
@@ -313,7 +327,7 @@ try {
   check(await waitFor(async () => (await bob.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'banned', 8000), 'ban: guest sees the removed screen')
 
   // 14. End party -> guests see it, then auto-join the next party (bob too: bans last one party)
-  await host2.click('[data-testid=ctl-end]')
+  await adminClick(host2, 'ctl-end')
   await host2.click('[data-testid=confirm-dialog] button:last-child')
   const endedA = await waitFor(async () => (await ann.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'room_closed', 8000)
   check(endedA && (await ann.locator('[data-testid=end-note]').count()) === 1, 'end party: guests see "The party has ended" + auto-rejoin note')

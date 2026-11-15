@@ -31,10 +31,16 @@ type QueueItem struct {
 	Voters     []string  `bson:"voters"`
 	IsAutoplay bool      `bson:"isAutoplay"`
 	AddedAt    time.Time `bson:"addedAt"`
-	Seq        int64     `bson:"seq"`     // per-room insertion order; final sort tie-break
-	ByHost     bool      `bson:"byHost"`  // added (or promoted from autoplay) by the host: "Host pick"
-	Pinned     bool      `bson:"pinned"`  // the host dragged it: it holds PinSlot regardless of votes
-	PinSlot    int       `bson:"pinSlot"` // 0-based queue position while pinned ("N songs from now")
+	Seq        int64     `bson:"seq"`      // per-room insertion order; final sort tie-break
+	ByHost     bool      `bson:"byHost"`   // added (or promoted from autoplay) by the host: "Host pick"
+	Pinned     bool      `bson:"pinned"`   // the host dragged it: it holds PinSlot regardless of votes
+	PinSlot    int       `bson:"pinSlot"`  // 0-based queue position while pinned ("N songs from now")
+	Imported   bool      `bson:"imported"` // from a playlist import: starts at 0 votes, AddedBy can't vote
+}
+
+// ImportedBy reports whether guestID imported this item (and so may not vote for it).
+func (it *QueueItem) ImportedBy(guestID string) bool {
+	return it.Imported && it.AddedBy != nil && it.AddedBy.GuestID == guestID
 }
 
 // Room is the persisted state of one party. It is never serialized to clients directly.

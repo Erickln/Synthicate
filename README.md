@@ -31,9 +31,11 @@ Notes:
 - Rooms are saved between runs (Docker volume `democrajam-mongo`). `./scripts/party.sh --reset-data` wipes them.
 - `--no-tunnel` runs local-only. `--no-open` doesn't open the browser. Ports can be changed with `PARTY_PORT`, `PARTY_MONGO_PORT` and `PARTY_SEARCH_PORT`.
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
-- Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` hide controls for a clean stream.
-- **Moderators:** in the "People here" list, click **Make moderator** next to a friend. They can skip, pause, restart, reorder, remove, ban and lock from their phone, but can't end the party, clear the queue, change the video setting, import playlists or promote others.
-- **Playlist import:** in **Add song**, paste a public YouTube Music playlist link to append its tracks (up to 200). Auto-generated YouTube Music mixes need a signed-in account and can't be imported.
+- All host controls are in the **Admin** panel (top right, or `M`): skip, pause, restart, lock, clear queue, songs per person, music videos on/off, playlist import, QR code, copy public link, clean stream and end party. The layout is made for a half-width browser window.
+- Host shortcuts: `A` add song · `M` admin panel · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` clean stream (hides the toolbar and buttons).
+- **Queue order:** most votes first. On a tie, requests and imports come before autoplay picks, then whoever has had fewer songs played, then the oldest. Autoplay picks look dimmed until someone votes for one, and an upvoted pick can pass unvoted requests. Songs the host drags stay pinned to their slot.
+- **Moderators:** open **People (N)** and click **Make moderator** next to a friend. They get an **Admin** button to skip, pause, restart, lock and set songs per person, plus reorder, remove and ban from the queue. They can't end the party, clear the queue, change the video setting, import playlists or promote others.
+- **Playlist import:** in **Admin → Import**, paste a public YouTube Music playlist link to append its tracks (up to 200). Imported songs start with **0 votes** and you can't vote for them yourself, so friends' requests stay ahead until someone votes an import up. Auto-generated YouTube Music mixes need a signed-in account and can't be imported.
 - **Copy public link** puts the friends' link on your clipboard. **Accept music videos** decides whether official music videos (not just songs) can be queued.
 - Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 

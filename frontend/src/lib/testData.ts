@@ -12,6 +12,8 @@ export function item(id: string, extra: Partial<QueueItem> = {}): QueueItem {
     addedAt: '2026-01-01T00:00:00Z',
     byHost: false,
     pinned: false,
+    imported: false,
+    canVote: true,
     ...extra,
   }
 }

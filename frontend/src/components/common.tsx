@@ -3,14 +3,15 @@ import { t } from '../i18n/en'
 import type { ConnStatus } from '../lib/socket'
 import { useRoomStore } from '../stores/roomStore'
 import type { EndReason } from '../types/ws'
+import { Backdrop } from './ui/overlay'
 
 export function ConnectionPill({ status }: { status: ConnStatus }) {
   const color =
     status === 'open' ? 'bg-ok' : status === 'closed' ? 'bg-muted' : 'bg-warn animate-pulse'
   return (
-    <span className="inline-flex items-center gap-2 rounded-full bg-surface-2 px-3 py-1 text-sm text-muted" data-testid="conn-status" data-status={status}>
+    <span className="glass inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-sm text-muted" data-testid="conn-status" data-status={status}>
       <span className={`h-2 w-2 rounded-full ${color}`} />
-      {t.connection[status]}
+      <span className={status === 'open' ? 'hidden sm:inline' : ''}>{t.connection[status]}</span>
     </span>
   )
 }
@@ -29,8 +30,8 @@ export function Toasts() {
         <button
           key={x.id}
           onClick={() => dismiss(x.id)}
-          className={`pointer-events-auto max-w-md rounded-xl px-4 py-3 text-left text-sm shadow-lg ${
-            x.kind === 'error' ? 'bg-accent text-white' : 'bg-surface-2 text-ink'
+          className={`pointer-events-auto max-w-md animate-pop-in rounded-2xl px-5 py-3 text-left text-sm font-medium shadow-2xl ${
+            x.kind === 'error' ? 'bg-accent-grad text-white' : 'glass-strong text-ink'
           }`}
         >
           {x.text}
@@ -43,6 +44,8 @@ export function Toasts() {
 export function EndScreen({ reason, note, action }: { reason: EndReason; note?: string; action?: ReactNode }) {
   return (
     <main className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center" data-testid="end-screen" data-reason={reason}>
+      <Backdrop art={undefined} />
+      <Brand className="mb-2 text-2xl" />
       <h1 className="text-3xl font-bold">{t.end.title[reason]}</h1>
       <p className="max-w-md text-muted">{t.end.hint[reason]}</p>
       {note && (
@@ -58,6 +61,8 @@ export function EndScreen({ reason, note, action }: { reason: EndReason; note?: 
 export function WaitingScreen({ title, hint }: { title: string; hint?: string }) {
   return (
     <main className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center" data-testid="waiting-screen">
+      <Backdrop art={undefined} />
+      <Brand className="mb-2 text-2xl" />
       <div className="h-10 w-10 animate-spin rounded-full border-4 border-line border-t-accent" />
       <h1 className="text-2xl font-bold">{title}</h1>
       {hint && <p className="max-w-md text-muted">{hint}</p>}
@@ -86,19 +91,28 @@ export function ConfirmDialog({
     return () => window.removeEventListener('keydown', onKey)
   }, [onCancel])
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" data-testid="confirm-dialog">
-      <div className="w-full max-w-sm rounded-2xl bg-surface p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" data-testid="confirm-dialog">
+      <div className="glass-strong w-full max-w-sm animate-pop-in rounded-3xl p-6 shadow-2xl">
         <h2 className="text-xl font-semibold">{title}</h2>
         <p className="mt-2 text-muted">{body}</p>
         <div className="mt-6 flex justify-end gap-3">
-          <button onClick={onCancel} className="rounded-lg px-4 py-2 text-muted hover:bg-surface-2">
+          <button onClick={onCancel} className="min-h-11 rounded-2xl px-4 text-muted hover:bg-surface-2">
             {t.host.cancel}
           </button>
-          <button ref={confirmRef} onClick={onConfirm} className="rounded-lg bg-accent px-4 py-2 font-semibold text-white hover:bg-accent-2">
+          <button ref={confirmRef} onClick={onConfirm} className="min-h-11 rounded-2xl bg-accent-grad px-5 font-semibold text-white hover:brightness-110">
             {t.host.confirm}
           </button>
         </div>
       </div>
     </div>
+  )
+}
+
+/** The DemocraJam wordmark. */
+export function Brand({ className = 'text-xl' }: { className?: string }) {
+  return (
+    <span className={`shrink-0 font-black tracking-tight ${className}`}>
+      Democra<span className="bg-accent-grad bg-clip-text text-transparent">Jam</span>
+    </span>
   )
 }

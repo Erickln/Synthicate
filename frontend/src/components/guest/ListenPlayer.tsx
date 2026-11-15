@@ -230,7 +230,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="relative aspect-video min-h-[200px] w-full min-w-[200px] overflow-hidden rounded-xl bg-black" data-testid="listen-player" data-status={shown}>
+      <div className="relative aspect-video min-h-[200px] w-full min-w-[200px] overflow-hidden rounded-2xl bg-black ring-1 ring-white/10" data-testid="listen-player" data-status={shown}>
         <YouTube className="yt-fill" opts={PLAYER_OPTS} onReady={onReady} onStateChange={onStateChange} onError={onError} />
         {!item && <div className="absolute inset-0 flex items-center justify-center bg-surface px-4 text-center text-muted">{t.guest.nothingPlaying}</div>}
         {shown === 'blocked' && (
