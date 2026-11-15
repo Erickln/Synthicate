@@ -27,13 +27,13 @@ export function QueueList({
 }) {
   const autoplay = queue.filter((i) => i.isAutoplay).length
   return (
-    <section className="flex flex-col gap-3" data-testid="guest-queue">
+    <section className="glass flex flex-col gap-3 rounded-3xl p-3 lg:min-h-0 lg:flex-1" data-testid="guest-queue">
       <div className="flex items-baseline justify-between gap-3 px-1">
         <h2 className="text-xs font-bold uppercase tracking-[0.3em] text-muted">{t.guest.upNext}</h2>
         {queue.length > 0 && <span className="text-xs text-muted">{t.queue.counts(queue.length - autoplay, autoplay)}</span>}
       </div>
-      {synced && queue.length === 0 && <p className="glass rounded-3xl px-4 py-10 text-center text-muted">{t.guest.emptyQueue}</p>}
-      <ol className="flex flex-col gap-2">
+      {synced && queue.length === 0 && <p className="px-4 py-10 text-center text-muted">{t.guest.emptyQueue}</p>}
+      <ol className="flex flex-col gap-2 lg:-mr-1.5 lg:min-h-0 lg:overflow-y-auto lg:pr-1.5">
         {queue.map((item, i) => (
           <QueueRow
             key={item.id}

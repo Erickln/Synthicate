@@ -114,7 +114,9 @@ function SortableRow({ item, index, onVote, onUnpin, onRemove, onBan }: { item: 
         </button>
       }
       trailing={
-        <div className="flex shrink-0 items-center gap-1">
+        // Row actions appear on hover as an overlay (no layout space), so titles keep the room in the
+        // narrow right column. The "Pinned by host" badge shows the pin state at all times.
+        <span className="absolute right-[4.5rem] top-1/2 flex -translate-y-1/2 gap-1 rounded-xl bg-bg/85 p-1 opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           {item.pinned && (
             <button
               onClick={() => onUnpin(item)}
@@ -126,17 +128,15 @@ function SortableRow({ item, index, onVote, onUnpin, onRemove, onBan }: { item: 
               {t.host.controls.unpin}
             </button>
           )}
-          <span className="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-            <button onClick={() => onRemove(item)} aria-label={t.host.controls.remove} title={t.host.controls.remove} className={iconBtn} data-testid="row-remove">
-              <CloseIcon className="h-4 w-4" />
+          <button onClick={() => onRemove(item)} aria-label={t.host.controls.remove} title={t.host.controls.remove} className={iconBtn} data-testid="row-remove">
+            <CloseIcon className="h-4 w-4" />
+          </button>
+          {item.addedBy && !item.byHost && (
+            <button onClick={() => onBan(item)} aria-label={t.host.controls.ban} title={t.host.controls.ban} className={iconBtn} data-testid="row-ban">
+              <BanIcon className="h-4 w-4" />
             </button>
-            {item.addedBy && !item.byHost && (
-              <button onClick={() => onBan(item)} aria-label={t.host.controls.ban} title={t.host.controls.ban} className={iconBtn} data-testid="row-ban">
-                <BanIcon className="h-4 w-4" />
-              </button>
-            )}
-          </span>
-        </div>
+          )}
+        </span>
       }
       vote={<VoteButton item={item} onVote={() => onVote(item)} />}
     />

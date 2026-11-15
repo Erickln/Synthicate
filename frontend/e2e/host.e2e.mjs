@@ -49,6 +49,14 @@ try {
   check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.lastState())) === 1, 15000), 'player reports PLAYING')
   await shot('1-host-playing.png')
 
+  // 2a. Volume slider at 0 mutes the host player (and isn't mistaken for blocked sound)
+  await page.locator('[data-testid=volume-slider]').fill('0')
+  const hostZero = await waitFor(async () => (await page.evaluate(() => window.__djHost?.muted())) === true, 5000)
+  await sleep(4000) // longer than the sound check after a load
+  check(hostZero && (await page.locator('[data-testid=sound-banner]').count()) === 0, 'host volume slider at 0 mutes (no "click for sound" banner)')
+  await page.locator('[data-testid=volume-slider]').fill('100')
+  check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.muted())) === false, 5000), 'host slider back up unmutes')
+
   // 2b. Copy public link (host only) puts the base URL on the clipboard
   await adminClick('ctl-copy-url')
   const copied = await waitFor(async () => (await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))).endsWith('/'), 3000)
@@ -125,8 +133,8 @@ try {
   await closeOverlays()
 
   // 8c. People list + moderator (granted from the list, used from the CLI)
-  check(Number(await page.getAttribute('[data-testid=people-open]', 'data-count')) >= 3, 'People button shows the live count')
   await openPeople(page)
+  check(Number(await page.getAttribute('[data-testid=people-list]', 'data-count')) >= 3, 'people panel shows the live count')
   const people = page.locator('[data-testid=person]')
   check(await waitFor(async () => (await people.count()) >= 3, 5000), 'people list shows everyone connected', `${await people.count()} people`)
   const annRow = page.locator('[data-testid=person]').filter({ hasText: 'ann' })

@@ -78,7 +78,7 @@ export function VoteButton({ item, onVote, pending = false }: { item: QueueItem;
       title={label}
       data-testid="vote-button"
       data-locked={locked}
-      className={`flex h-14 w-16 shrink-0 flex-col items-center justify-center rounded-2xl text-base font-bold transition active:scale-95 disabled:cursor-not-allowed ${
+      className={`flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl text-base font-bold transition active:scale-95 disabled:cursor-not-allowed ${
         state === 'voted'
           ? 'bg-accent-grad text-white shadow-lg shadow-accent/30'
           : locked
@@ -131,7 +131,7 @@ export function QueueRow({
     <li
       ref={rowRef}
       style={style}
-      className={`group flex items-center gap-3 rounded-2xl p-2.5 transition-opacity ${item.isAutoplay ? 'bg-surface/50' : 'bg-surface'} ${ring} ${dim ? 'opacity-55 hover:opacity-100' : ''} ${dragging ? 'relative z-10' : ''}`}
+      className={`group relative flex items-center gap-2.5 rounded-2xl p-2.5 transition-opacity ${item.isAutoplay ? 'bg-surface/50' : 'bg-surface'} ${ring} ${dim ? 'opacity-55 hover:opacity-100' : ''} ${dragging ? 'z-10' : ''}`}
       data-testid={testid}
       data-title={item.song.title}
       data-votes={item.votes}
@@ -145,7 +145,7 @@ export function QueueRow({
       data-dim={dim}
     >
       {leading}
-      <span className="w-6 shrink-0 text-right text-sm font-semibold tabular-nums text-muted">{index + 1}</span>
+      <span className="w-5 shrink-0 text-right text-sm font-semibold tabular-nums text-muted">{index + 1}</span>
       <div className="relative shrink-0">
         {item.song.thumbnail ? (
           <img src={item.song.thumbnail} alt="" className="h-12 w-12 rounded-xl object-cover" loading="lazy" draggable={false} />

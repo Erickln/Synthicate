@@ -2,9 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { t } from '../../i18n/en'
 import type { ConnStatus } from '../../lib/socket'
 import { Brand, ConnectionPill } from '../common'
-import { AlertIcon, LockIcon, PencilIcon, SlidersIcon } from '../icons'
-import { PeopleButton } from '../PeopleList'
-import { BarButton } from '../ui/overlay'
+import { AlertIcon, LockIcon, PencilIcon } from '../icons'
 
 export function NicknamePrompt({
   initial,
@@ -57,17 +55,10 @@ export function GuestHeader({
   status,
   nickname,
   onRename,
-  people,
-  onPeople,
-  onAdmin,
 }: {
   status: ConnStatus
   nickname: string
   onRename: () => void
-  people: number
-  onPeople: () => void
-  /** Moderators only: opens their Admin Panel. */
-  onAdmin?: () => void
 }) {
   return (
     <header className="sticky top-0 z-20 border-b border-white/5 bg-bg/60 backdrop-blur-xl" data-testid="guest-header">
@@ -75,13 +66,6 @@ export function GuestHeader({
         <Brand className="mr-1 text-xl sm:text-2xl" />
         <ConnectionPill status={status} />
         <div className="flex-1" />
-        {onAdmin && (
-          <BarButton onClick={onAdmin} testid="admin-open" title={t.admin.modTitle}>
-            <SlidersIcon className="h-5 w-5" />
-            <span className="hidden sm:inline">{t.admin.open}</span>
-          </BarButton>
-        )}
-        <PeopleButton count={people} onClick={onPeople} />
         <button
           onClick={onRename}
           className="glass flex min-h-11 max-w-[40%] items-center gap-2 rounded-2xl px-3 text-sm text-muted hover:bg-white/10 hover:text-ink"

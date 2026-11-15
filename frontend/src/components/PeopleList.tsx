@@ -1,73 +1,78 @@
+import { useState } from 'react'
 import { t } from '../i18n/en'
+import { getPeopleCollapsed, setPeopleCollapsed } from '../lib/prefs'
 import type { RosterUser } from '../types/ws'
 import { UsersIcon } from './icons'
-import { BarButton, Drawer } from './ui/overlay'
 
-/** Header button that opens the people drawer; shows the live count. */
-export function PeopleButton({ count, onClick }: { count: number; onClick: () => void }) {
-  return (
-    <BarButton onClick={onClick} testid="people-open" data-count={count} title={t.people.title}>
-      <UsersIcon className="h-5 w-5" />
-      <span className="hidden sm:inline">{t.people.open(count)}</span>
-      <span className="sm:hidden">{count}</span>
-    </BarButton>
-  )
-}
-
-/** Active users, in a slide-out drawer. The host gets Make/Remove moderator buttons. */
-export function PeopleDrawer({
+/**
+ * Active users, at the bottom of the right column under the queue. Hide/Show collapses it to its
+ * header so the queue above grows into the freed space (remembered per device). The host gets
+ * Make/Remove moderator buttons.
+ */
+export function PeoplePanel({
   users,
   myPublicId,
   canManage,
   onSetModerator,
-  onClose,
 }: {
   users: RosterUser[]
   myPublicId: string | null
   canManage: boolean
   onSetModerator?: (user: RosterUser, moderator: boolean) => void
-  onClose: () => void
 }) {
+  const [collapsed, setCollapsed] = useState(getPeopleCollapsed)
+  const toggle = () =>
+    setCollapsed((c) => {
+      setPeopleCollapsed(!c)
+      return !c
+    })
   return (
-    <Drawer
-      title={
-        <>
-          <UsersIcon className="h-5 w-5 text-accent-2" />
-          {t.host.people(users.length)}
-        </>
-      }
-      onClose={onClose}
-      testid="people-drawer"
-    >
-      <ul className="flex flex-col gap-1.5" data-testid="people-list" data-count={users.length}>
-        {users.map((u) => (
-          <li key={u.publicId} className="flex min-h-12 items-center gap-3 rounded-2xl bg-surface-2/60 px-3" data-testid="person" data-public-id={u.publicId} data-role={u.role}>
-            <Avatar name={u.nickname || t.guest.aGuest} role={u.role} />
-            <span className="min-w-0 flex-1 truncate font-medium">
-              {u.nickname || t.guest.aGuest}
-              {u.publicId === myPublicId && <span className="ml-1 text-xs text-muted">({t.host.you})</span>}
-            </span>
-            {u.role === 'host' && <RoleBadge tone="accent">{t.host.roleHost}</RoleBadge>}
-            {u.role === 'moderator' && <RoleBadge tone="warn">{t.host.roleMod}</RoleBadge>}
-            {canManage && u.role !== 'host' && onSetModerator && (
-              <button
-                onClick={() => onSetModerator(u, u.role !== 'moderator')}
-                className="shrink-0 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold hover:bg-white/15"
-                data-testid="set-mod"
-              >
-                {u.role === 'moderator' ? t.host.removeMod : t.host.makeMod}
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
-    </Drawer>
+    <section className="glass flex max-h-[40%] min-h-0 shrink-0 flex-col rounded-3xl p-3" data-testid="people-panel" data-collapsed={collapsed}>
+      <div className="flex items-center justify-between gap-2 px-1">
+        <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.25em] text-muted">
+          <UsersIcon className="h-4 w-4 text-accent-2" />
+          {t.people.title(users.length)}
+        </h2>
+        <button
+          onClick={toggle}
+          aria-expanded={!collapsed}
+          className="rounded-xl px-3 py-1.5 text-xs font-semibold text-muted hover:bg-white/10 hover:text-ink"
+          data-testid="people-toggle"
+        >
+          {collapsed ? t.people.show : t.people.hide}
+        </button>
+      </div>
+      {!collapsed && (
+        <ul className="mt-2 flex min-h-0 flex-col gap-1.5 overflow-y-auto" data-testid="people-list" data-count={users.length}>
+          {users.map((u) => (
+            <li key={u.publicId} className="flex min-h-11 shrink-0 items-center gap-3 rounded-2xl bg-surface-2/60 px-3" data-testid="person" data-public-id={u.publicId} data-role={u.role}>
+              <Avatar name={u.nickname || t.guest.aGuest} role={u.role} />
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {u.nickname || t.guest.aGuest}
+                {u.publicId === myPublicId && <span className="ml-1 text-xs text-muted">({t.host.you})</span>}
+              </span>
+              {u.role === 'host' && <RoleBadge tone="accent">{t.host.roleHost}</RoleBadge>}
+              {u.role === 'moderator' && <RoleBadge tone="warn">{t.host.roleMod}</RoleBadge>}
+              {canManage && u.role !== 'host' && onSetModerator && (
+                <button
+                  onClick={() => onSetModerator(u, u.role !== 'moderator')}
+                  className="shrink-0 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/15"
+                  data-testid="set-mod"
+                >
+                  {u.role === 'moderator' ? t.host.removeMod : t.host.makeMod}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 
 function Avatar({ name, role }: { name: string; role: RosterUser['role'] }) {
   const tone = role === 'host' ? 'bg-accent-grad text-white' : role === 'moderator' ? 'bg-warn/25 text-warn' : 'bg-white/10 text-ink'
-  return <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold uppercase ${tone}`}>{name.trim().charAt(0) || '?'}</span>
+  return <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold uppercase ${tone}`}>{name.trim().charAt(0) || '?'}</span>
 }
 
 function RoleBadge({ tone, children }: { tone: 'accent' | 'warn'; children: React.ReactNode }) {

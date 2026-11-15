@@ -97,23 +97,20 @@ export const en = {
   },
 
   admin: {
-    open: 'Admin',
-    title: 'Admin panel',
+    title: 'Host controls',
     modTitle: 'Moderator controls',
-    playback: 'Playback',
-    queue: 'Queue',
-    import: 'Import',
-    share: 'Share',
-    party: 'Party',
-    shortcutsTitle: 'Keyboard shortcuts',
-    shortcuts: 'A add · M admin · S skip · R restart · P pause · L lock · Q QR · H clean stream',
-    cleanStream: 'Clean stream (H)',
-    cleanHint: 'Hides the toolbar and row buttons so only the music shows on the stream. Press H to bring them back.',
+    restartShort: 'Restart',
+    lockShort: 'Lock',
+    unlockShort: 'Unlock',
+    clearShort: 'Clear queue',
+    copyShort: 'Copy link',
+    shortcuts: 'A add · S skip · R restart · P pause · L lock · Q QR · H clean stream',
   },
 
   people: {
-    open: (n: number) => `People (${n})`,
-    title: 'People here',
+    title: (n: number) => `People here (${n})`,
+    show: 'Show',
+    hide: 'Hide',
   },
 
   session: {

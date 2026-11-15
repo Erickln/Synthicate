@@ -2,7 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref
 import YouTube, { type YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
 import { PlayerState, queueKey, reactToState, shouldKickOff } from '../../lib/playback'
-import type { VolumeState } from '../../lib/prefs'
+import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, type Timeline } from '../../lib/sync'
 import type { SendFn } from '../../hooks/useRoomConnection'
 import type { QueueItem } from '../../types/ws'
@@ -54,7 +54,7 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
   const applyVolume = useCallback((p: SafePlayer) => {
     const v = live.current.volume
     p.setVolume(v.level)
-    if (v.muted) p.mute()
+    if (isSilent(v)) p.mute() // slider at 0 counts as muted (see isSilent)
     else p.unMute()
   }, [])
 
@@ -72,7 +72,7 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
       const p = playerRef.current
       if (!p || !loadedRef.current || live.current.timeline.paused || soundBlockedRef.current) return
       const playing = lastStateRef.current === PlayerState.Playing
-      if (!playing || (p.isMuted() && !live.current.volume.muted)) {
+      if (!playing || (p.isMuted() && !isSilent(live.current.volume))) {
         soundBlockedRef.current = true
         setSoundBlocked(true)
         p.mute()
@@ -190,6 +190,7 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
       },
       lastState: () => lastStateRef.current,
       currentTime: () => player.currentTime(),
+      muted: () => player.isMuted(),
     }
     return () => {
       delete w.__djHost

@@ -127,8 +127,12 @@ try {
   const dP = await settledDrift(host, ann)
   check(dP < 2.5, 'still in sync after pause/resume', `${dP.toFixed(2)}s`)
 
-  // 5. Local volume: only this device, never sent over the WebSocket
+  // 5. Local volume: only this device, never sent over the WebSocket. The slider at 0 really mutes.
+  await ann.locator('[data-testid=volume-slider]').fill('0')
+  const zeroMuted = await waitFor(async () => (await ann.evaluate(() => window.__djGuest?.muted())) === true, 5000)
+  check(zeroMuted && (await listenStatus(ann)) === 'playing', 'volume slider at 0 mutes the guest player (still playing in sync)')
   await ann.locator('[data-testid=volume-slider]').fill('25')
+  check(await waitFor(async () => (await ann.evaluate(() => window.__djGuest?.muted())) === false, 5000), 'raising the slider from 0 unmutes')
   const annVol = await waitFor(async () => { const v = await ann.evaluate(() => window.__djGuest?.volume()); return v === 25 ? v : null }, 5000)
   const bobVol = await bob.evaluate(() => window.__djGuest?.volume())
   // Inspect message types and payload keys (not free text such as song titles).
@@ -199,17 +203,15 @@ try {
   check(optedOut && (await bob.locator('[data-testid=listen-player]').count()) === 0 && (await bob.textContent('[data-testid=listen-toggle]')).includes('Listen on this device'), 'opt-out removes the player and is remembered on this device')
 
   // 8b. People list (everyone sees it) + a phone guest promoted to moderator
-  check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-open]', 'data-count')) >= 3, 5000), 'guests see the live people count', `${await bob.getAttribute('[data-testid=people-open]', 'data-count')} people`)
   await openPeople(bob)
-  check(await waitFor(async () => (await bob.locator('[data-testid=person]').count()) >= 3, 3000), 'the people drawer lists everyone')
+  check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-list]', 'data-count')) >= 3, 5000), 'guests see the people list under the queue', `${await bob.getAttribute('[data-testid=people-list]', 'data-count')} people`)
+  check(await waitFor(async () => (await bob.locator('[data-testid=person]').count()) >= 3, 3000), 'the people list shows everyone')
   check((await bob.locator('[data-testid=set-mod]').count()) === 0, 'only the host gets promote buttons')
-  await closeOverlays(bob)
   await openPeople(host)
   const annRow = host.locator('[data-testid=person]').filter({ hasText: 'ann' })
   await annRow.locator('[data-testid=set-mod]').click()
-  check(await waitFor(async () => (await ann.locator('[data-testid=admin-open]').count()) === 1, 5000), 'promoted guest gets the Admin button')
-  await openAdmin(ann)
-  check((await ann.getAttribute('[data-testid=admin-panel]', 'data-role')) === 'moderator', 'moderator Admin Panel opens')
+  check(await waitFor(async () => (await ann.locator('[data-testid=controls-panel]').count()) === 1, 5000), 'promoted guest gets the moderator controls')
+  check((await ann.getAttribute('[data-testid=controls-panel]', 'data-role')) === 'moderator', 'moderator controls sit under Now Playing')
   const hostOnlyControls = ['ctl-end', 'ctl-clear', 'ctl-qr', 'ctl-copy-url', 'ctl-accept-videos', 'import-url', 'set-mod']
   const leakedControls = []
   for (const id of hostOnlyControls) if ((await ann.locator(`[data-testid=${id}]`).count()) > 0) leakedControls.push(id)
@@ -229,7 +231,7 @@ try {
   await ann.locator('[data-testid=guest-queue-item]').nth(2).locator('[data-testid=mod-move-top]').click()
   check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').first().getAttribute('data-title')) === target, 5000), 'moderator moves a song to the top (pinned)', target ?? '')
   await annRow.locator('[data-testid=set-mod]').click()
-  check(await waitFor(async () => (await ann.locator('[data-testid=admin-open]').count()) === 0, 5000), 'host revokes: the moderator controls disappear')
+  check(await waitFor(async () => (await ann.locator('[data-testid=controls-panel]').count()) === 0, 5000), 'host revokes: the moderator controls disappear')
   await closeOverlays(host)
 
   // 8c. Accept music videos off (host): guests can't add video results

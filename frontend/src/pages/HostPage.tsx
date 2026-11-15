@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AdminPanel } from '../components/AdminPanel'
+import { ControlsPanel } from '../components/ControlsPanel'
 import { Brand, ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
 import { AddSongDrawer } from '../components/host/AddSongDrawer'
 import { JoinPanel } from '../components/host/HostPanels'
 import { SortableQueue } from '../components/host/SortableQueue'
-import { PlusIcon, SlidersIcon } from '../components/icons'
+import { PlusIcon } from '../components/icons'
 import { VolumeControl } from '../components/media'
-import { PeopleButton, PeopleDrawer } from '../components/PeopleList'
+import { PeoplePanel } from '../components/PeopleList'
 import { NowPlayingInfo } from '../components/ui/Hero'
 import { BarButton, Backdrop } from '../components/ui/overlay'
 import { usePublicUrl } from '../hooks/usePublicUrl'
@@ -72,8 +72,6 @@ export default function HostPage() {
   }
 }
 
-type Overlay = 'admin' | 'people' | 'add' | null
-
 function HostRoom({ code, token, onRestart }: { code: string; token: string; onRestart: (label: string) => React.ReactNode }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
@@ -90,8 +88,8 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
   // false = clean stream (H): no toolbar, no row buttons, read-only queue.
   const [controlsVisible, setControlsVisible] = useState(true)
   const [dialog, setDialog] = useState<Dialog>(null)
-  const [overlay, setOverlay] = useState<Overlay>(null)
-  const closeOverlay = useCallback(() => setOverlay(null), [])
+  const [adding, setAdding] = useState(false)
+  const closeDrawer = useCallback(() => setAdding(false), [])
   const online = status === 'open'
   const interactive = controlsVisible && online
 
@@ -128,15 +126,12 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
     }
   }, [publicBase])
 
-  const confirm = (d: Dialog) => {
-    setOverlay(null)
-    setDialog(d)
-  }
+  const confirm = (d: Dialog) => setDialog(d)
 
-  // Keyboard shortcuts (ignored while typing, or while a dialog, drawer or panel is open).
+  // Keyboard shortcuts (ignored while typing, or while a dialog or the drawer is open).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog || overlay || e.ctrlKey || e.metaKey || e.altKey) return
+      if (dialog || adding || e.ctrlKey || e.metaKey || e.altKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       switch (e.key.toLowerCase()) {
@@ -158,14 +153,10 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         case 'r':
           restart()
           break
-        case 'm':
-          setControlsVisible(true)
-          setOverlay('admin')
-          break
         case 'a':
           if (online) {
             setControlsVisible(true)
-            setOverlay('add')
+            setAdding(true)
           }
           break
         default:
@@ -175,7 +166,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, overlay, online, skip, togglePause, toggleLock, toggleQr, restart])
+  }, [dialog, adding, online, skip, togglePause, toggleLock, toggleQr, restart])
 
   if (end) return <EndScreen reason={end} action={end === 'room_closed' || end === 'room_not_found' ? onRestart(t.session.newParty) : undefined} />
 
@@ -189,88 +180,74 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
           <ConnectionPill status={status} />
           <div className="flex-1" />
           {controlsVisible && (
-            <>
-              <PeopleButton count={roster.length} onClick={() => setOverlay('people')} />
-              <BarButton testid="admin-open" onClick={() => setOverlay('admin')} title={t.admin.shortcuts}>
-                <SlidersIcon className="h-5 w-5" /> {t.admin.open}
-              </BarButton>
-              <BarButton testid="ctl-add" primary disabled={!online} onClick={() => setOverlay('add')}>
-                <PlusIcon className="h-5 w-5" /> {t.host.controls.addSong}
-              </BarButton>
-            </>
+            <BarButton testid="ctl-add" primary disabled={!online} onClick={() => setAdding(true)} title={t.admin.shortcuts}>
+              <PlusIcon className="h-5 w-5" /> {t.host.controls.addSong}
+            </BarButton>
           )}
         </header>
       )}
 
-      <main className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(380px,32%)] xl:grid-rows-1" data-testid="host-layout">
-        {/* Half-width window (md–xl): player and now-playing side by side so the queue keeps room.
-            Wide (xl): two columns, the player on top of the now-playing text. */}
-        <section className="glass flex min-h-0 flex-col gap-4 rounded-3xl p-3 md:flex-row md:items-center xl:flex-col xl:items-stretch xl:self-start" data-testid="host-hero">
-          <div className="mx-auto w-full max-w-[calc(50vh*16/9)] md:mx-0 md:w-[60%] md:max-w-none md:shrink-0 xl:mx-auto xl:w-full xl:max-w-[calc((100vh_-_17rem)*16/9)]">
-            <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-4 px-2 pb-1 xl:flex-row xl:flex-wrap xl:items-end xl:gap-x-6 xl:px-3">
-            <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" size="xl" />
-            {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full xl:w-64" />}
-          </div>
-        </section>
+      {/* Two columns, sized for the host's half-width (~10.5:9) window.
+          Left: Now Playing, then the host controls. Right: the queue (grows) over the people list. */}
+      <main className="grid min-h-0 flex-1 gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(330px,1fr)]" data-testid="host-layout">
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto" data-testid="host-left">
+          <section className="glass flex flex-col gap-3 rounded-3xl p-3" data-testid="host-hero">
+            <div className="mx-auto w-full max-w-[calc((100vh_-_26rem)*16/9)] min-w-0">
+              <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
+            </div>
+            <div className="flex flex-wrap items-end gap-x-5 gap-y-3 px-2 pb-1">
+              <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" />
+              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full lg:w-60" />}
+            </div>
+          </section>
 
-        <SortableQueue
-          queue={queue}
-          interactive={interactive}
-          onVote={(item) => send('toggle_vote', { itemId: item.id })}
-          onMove={(item, toIndex) => send('host_move_song', { itemId: item.id, toIndex })}
-          onUnpin={(item) => send('host_unpin_song', { itemId: item.id })}
-          onRemove={(item) => send('host_remove_song', { itemId: item.id })}
-          onBan={(item) => confirm({ kind: 'ban', item })}
-        />
+          {controlsVisible && (
+            <ControlsPanel
+              disabled={!online}
+              hasSong={!!nowPlaying}
+              paused={paused}
+              locked={locked}
+              songLimit={songLimit}
+              onSkip={skip}
+              onPauseToggle={togglePause}
+              onRestart={restart}
+              onLockToggle={toggleLock}
+              onSongLimit={(limit) => send('host_set_song_limit', { limit })}
+              host={{
+                acceptVideos,
+                showQr,
+                onClearQueue: () => confirm({ kind: 'clear' }),
+                onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
+                onImport: (url) => !!send('host_import_playlist', { url }),
+                onToggleQr: toggleQr,
+                onCopyUrl: copyUrl,
+                onEnd: () => confirm({ kind: 'end' }),
+              }}
+            />
+          )}
+        </div>
+
+        <div className="flex min-h-0 flex-col gap-4" data-testid="host-right">
+          {showQr && <JoinPanel url={`${publicBase}/`} compact />}
+          <SortableQueue
+            queue={queue}
+            interactive={interactive}
+            onVote={(item) => send('toggle_vote', { itemId: item.id })}
+            onMove={(item, toIndex) => send('host_move_song', { itemId: item.id, toIndex })}
+            onUnpin={(item) => send('host_unpin_song', { itemId: item.id })}
+            onRemove={(item) => send('host_remove_song', { itemId: item.id })}
+            onBan={(item) => confirm({ kind: 'ban', item })}
+          />
+          <PeoplePanel
+            users={roster}
+            myPublicId={publicId}
+            canManage={interactive}
+            onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
+          />
+        </div>
       </main>
 
-      {showQr && (
-        <div className="fixed bottom-5 right-5 z-20 max-w-sm">
-          <JoinPanel url={`${publicBase}/`} compact />
-        </div>
-      )}
-
-      {overlay === 'admin' && (
-        <AdminPanel
-          onClose={closeOverlay}
-          disabled={!online}
-          hasSong={!!nowPlaying}
-          paused={paused}
-          locked={locked}
-          songLimit={songLimit}
-          onSkip={skip}
-          onPauseToggle={togglePause}
-          onRestart={restart}
-          onLockToggle={toggleLock}
-          onSongLimit={(limit) => send('host_set_song_limit', { limit })}
-          host={{
-            acceptVideos,
-            showQr,
-            onClearQueue: () => confirm({ kind: 'clear' }),
-            onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
-            onImport: (url) => !!send('host_import_playlist', { url }),
-            onToggleQr: toggleQr,
-            onCopyUrl: copyUrl,
-            onEnd: () => confirm({ kind: 'end' }),
-            onCleanStream: () => {
-              setOverlay(null)
-              setControlsVisible(false)
-            },
-          }}
-        />
-      )}
-      {overlay === 'people' && (
-        <PeopleDrawer
-          users={roster}
-          myPublicId={publicId}
-          canManage={online}
-          onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
-          onClose={closeOverlay}
-        />
-      )}
-      {overlay === 'add' && controlsVisible && online && <AddSongDrawer send={send} queue={queue} nowPlaying={nowPlaying} onClose={closeOverlay} />}
+      {adding && controlsVisible && online && <AddSongDrawer send={send} queue={queue} nowPlaying={nowPlaying} onClose={closeDrawer} />}
 
       {dialog?.kind === 'end' && (
         <ConfirmDialog

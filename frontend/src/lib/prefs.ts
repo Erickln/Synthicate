@@ -36,6 +36,17 @@ export function parseVolume(raw: string | null): VolumeState {
   }
 }
 
+/**
+ * True when this device should be silent: muted, or the slider at 0. YouTube's player ignores a
+ * plain setVolume(0) once unMute() runs (it restores its last audible level), so level 0 must be
+ * applied as an explicit mute.
+ */
+export const isSilent = (v: VolumeState): boolean => v.muted || v.level <= 0
+
+/** Is this people panel collapsed? (per device; shown by default) */
+export const getPeopleCollapsed = (): boolean => read('dj.peopleCollapsed') === '1'
+export const setPeopleCollapsed = (on: boolean): void => write('dj.peopleCollapsed', on ? '1' : '0')
+
 export const getVolume = (): VolumeState => parseVolume(read('dj.volume'))
 export const setVolumePref = (v: VolumeState): void => write('dj.volume', JSON.stringify(v))
 

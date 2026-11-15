@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { expectedPositionMs, looksLikeAd, needsSeek } from './sync'
-import { parseVolume } from './prefs'
+import { isSilent, parseVolume } from './prefs'
 
 describe('expectedPositionMs', () => {
   it('advances with the local clock while playing and freezes while paused', () => {
@@ -35,5 +35,13 @@ describe('parseVolume', () => {
     expect(parseVolume('{"level":500}')).toEqual({ level: 100, muted: false })
     expect(parseVolume('{"level":-3}')).toEqual({ level: 0, muted: false })
     expect(parseVolume('nope')).toEqual({ level: 100, muted: false })
+  })
+})
+
+describe('isSilent', () => {
+  it('treats the slider at 0 as muted, not just the mute button', () => {
+    expect(isSilent({ level: 0, muted: false })).toBe(true)
+    expect(isSilent({ level: 40, muted: true })).toBe(true)
+    expect(isSilent({ level: 1, muted: false })).toBe(false)
   })
 })

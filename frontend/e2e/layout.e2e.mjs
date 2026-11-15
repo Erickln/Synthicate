@@ -1,9 +1,11 @@
-// Layout e2e (run via scripts/e2e.sh layout): the PC-first redesign at the window sizes that matter.
-//   - Host in a half-width window (~10.5:9, 1050×900): one column (hero above the queue), no
-//     horizontal scroll, the player fully visible and room for queue rows.
-//   - Host full screen (1920×1080): two columns.
-//   - Guest on a PC (1440×900): two columns; on a phone (390×844): stacked, no horizontal scroll.
-// Saves screenshots of each to the artifacts folder.
+// Layout e2e (run via scripts/e2e.sh layout): the two-column split screen at the window sizes that
+// matter, with screenshots of each in the artifacts folder.
+//   - Host in a half-width window (~10.5:9, 1050×900): left = Now Playing + host controls (all
+//     visible, no scrolling), right = queue (fills the height) over the people list. Collapsing the
+//     people list grows the queue. No horizontal scroll.
+//   - Host full screen (1920×1080): same split.
+//   - Guest on a PC (1440×900): two columns, queue + people on the right; on a phone (390×844):
+//     stacked, no horizontal scroll.
 import { chromium } from 'playwright-core'
 import { join } from 'node:path'
 import { OUT, appErrors, cliGuest, findChromium, reporter, sleep, startParty, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
@@ -14,6 +16,15 @@ const errors = []
 
 const box = (page, testid) => page.locator(`[data-testid=${testid}]`).first().boundingBox()
 const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+const rightOf = (a, b) => a && b && a.x >= b.x + b.width - 1
+const below = (a, b) => a && b && a.y >= b.y + b.height - 1
+
+/** Collapses or expands the people panel and returns the queue's new height. */
+async function togglePeople(page, queueId) {
+  await page.click('[data-testid=people-toggle]')
+  await sleep(300)
+  return (await box(page, queueId))?.height ?? 0
+}
 
 let ann
 try {
@@ -31,39 +42,35 @@ try {
   await sleep(1500) // album art fades in
 
   const hero = await box(host, 'host-hero')
+  const controls = await box(host, 'controls-panel')
   const queue = await box(host, 'sortable-queue')
+  const people = await box(host, 'people-panel')
   const player = await box(host, 'player')
-  check(hero && queue && queue.y >= hero.y + hero.height - 1, 'host 1050×900: one column, queue below the hero', JSON.stringify({ hero, queue }))
+  check(rightOf(queue, hero) && below(controls, hero), 'host 1050×900: Now Playing + controls on the left, queue on the right', JSON.stringify({ hero, controls, queue }))
+  check(below(people, queue) && people && people.y + people.height <= 900, 'host 1050×900: people list under the queue, at the bottom')
+  check(controls && controls.y + controls.height <= 900 && (await host.$eval('[data-testid=host-left]', (e) => e.scrollHeight <= e.clientHeight + 1)), 'host 1050×900: every control visible without scrolling', JSON.stringify(controls))
   check(await noHScroll(host), 'host 1050×900: no horizontal scroll')
-  check(player && player.y + player.height <= 900 && player.width >= 560, 'host 1050×900: player fully visible and large', JSON.stringify(player))
-  const visibleRows = await host.$$eval('[data-testid=queue-item]', (els) => els.filter((e) => e.getBoundingClientRect().bottom <= window.innerHeight).length)
-  check(visibleRows >= 3, 'host 1050×900: at least 3 queue rows visible', `${visibleRows} rows`)
+  check(player && player.width >= 480, 'host 1050×900: player is a good size', JSON.stringify(player))
   check((await host.locator('[data-testid=queue-item][data-dim=true]').count()) > 0, 'autoplay rows are dimmed at 0 votes')
   await host.screenshot({ path: join(OUT, 'layout-host-1050.png') })
 
-  await host.click('[data-testid=admin-open]')
-  await host.waitForSelector('[data-testid=admin-panel]')
-  await sleep(400) // let the open animation finish
-  check((await host.locator('[data-testid=admin-panel] [data-testid=ctl-end]').count()) === 1 && (await host.locator('[data-testid=admin-panel] [data-testid=import-url]').count()) === 1, 'host Admin Panel groups every control')
-  await host.screenshot({ path: join(OUT, 'layout-host-admin.png') })
-  await host.keyboard.press('Escape')
-  await host.click('[data-testid=people-open]')
-  await host.waitForSelector('[data-testid=people-drawer]')
-  await sleep(400)
-  await host.screenshot({ path: join(OUT, 'layout-host-people.png') })
-  await host.keyboard.press('Escape')
+  const qOpen = queue?.height ?? 0
+  const qCollapsed = await togglePeople(host, 'sortable-queue')
+  check(qCollapsed > qOpen + 20 && (await host.locator('[data-testid=people-list]').count()) === 0, 'hiding the people list grows the queue', `${Math.round(qOpen)} -> ${Math.round(qCollapsed)} px`)
+  await host.screenshot({ path: join(OUT, 'layout-host-1050-people-hidden.png') })
+  const qReopened = await togglePeople(host, 'sortable-queue')
+  check(Math.abs(qReopened - qOpen) < 2, 'showing it again shrinks the queue back', `${Math.round(qReopened)} px`)
+
   await host.keyboard.press('h')
   await sleep(300)
-  check((await host.locator('[data-testid=host-toolbar]').count()) === 0 && (await host.locator('[data-testid=drag-handle]').count()) === 0, 'clean stream (H): no toolbar, no row buttons')
+  check((await host.locator('[data-testid=host-toolbar]').count()) === 0 && (await host.locator('[data-testid=controls-panel]').count()) === 0 && (await host.locator('[data-testid=drag-handle]').count()) === 0, 'clean stream (H): no toolbar, controls or row buttons')
   await host.screenshot({ path: join(OUT, 'layout-host-clean.png') })
   await host.keyboard.press('h')
 
   // Host, full screen
   await host.setViewportSize({ width: 1920, height: 1080 })
   await sleep(500)
-  const hero2 = await box(host, 'host-hero')
-  const queue2 = await box(host, 'sortable-queue')
-  check(hero2 && queue2 && queue2.x >= hero2.x + hero2.width - 1, 'host 1920×1080: two columns', JSON.stringify({ hero2, queue2 }))
+  check(rightOf(await box(host, 'sortable-queue'), await box(host, 'host-hero')), 'host 1920×1080: same split')
   await host.screenshot({ path: join(OUT, 'layout-host-1920.png') })
 
   // Guest on a PC
@@ -77,20 +84,24 @@ try {
   await sleep(1500)
   const card = await box(guest, 'player-card')
   const gq = await box(guest, 'guest-queue')
-  check(card && gq && gq.x >= card.x + card.width - 1, 'guest 1440×900: two columns', JSON.stringify({ card, gq }))
+  const gp = await box(guest, 'people-panel')
+  check(rightOf(gq, card) && below(gp, gq), 'guest 1440×900: two columns, people list under the queue', JSON.stringify({ card, gq, gp }))
+  check(gp && gp.y + gp.height <= 900 + 1, 'guest 1440×900: the right column fills the screen height', JSON.stringify(gp))
   check(await noHScroll(guest), 'guest 1440×900: no horizontal scroll')
   await guest.screenshot({ path: join(OUT, 'layout-guest-1440.png') })
+  const gOpen = gq?.height ?? 0
+  const gCollapsed = await togglePeople(guest, 'guest-queue')
+  check(gCollapsed > gOpen + 20, 'guest: hiding the people list grows the queue', `${Math.round(gOpen)} -> ${Math.round(gCollapsed)} px`)
+  await togglePeople(guest, 'guest-queue')
   await guest.click('[data-testid=listen-toggle]')
   await sleep(2500)
-  await guest.screenshot({ path: join(OUT, 'layout-guest-1440-listening.png') })
+  await guest.screenshot({ path: join(OUT, 'layout-guest-1440-not-listening.png') })
   await guest.click('[data-testid=listen-toggle]')
 
   // Guest on a phone
   await guest.setViewportSize({ width: 390, height: 844 })
   await sleep(500)
-  const card3 = await box(guest, 'player-card')
-  const gq3 = await box(guest, 'guest-queue')
-  check(card3 && gq3 && gq3.y >= card3.y + card3.height - 1, 'guest 390×844: stacked', JSON.stringify({ card3, gq3 }))
+  check(below(await box(guest, 'guest-queue'), await box(guest, 'player-card')), 'guest 390×844: stacked')
   check(await noHScroll(guest), 'guest 390×844: no horizontal scroll')
   await guest.screenshot({ path: join(OUT, 'layout-guest-390.png'), fullPage: true })
 

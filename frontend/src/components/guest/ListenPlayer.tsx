@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import YouTube, { type YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
 import { PlayerState } from '../../lib/playback'
-import type { VolumeState } from '../../lib/prefs'
+import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, looksLikeAd, needsSeek, SYNC_INTERVAL_MS, type ListenStatus, type Timeline } from '../../lib/sync'
 import type { QueueItem } from '../../types/ws'
 import { iframeAlive, makeSafe, PLAYER_OPTS, type RawPlayer, type SafePlayer } from '../player'
@@ -44,7 +44,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
   const applyVolume = useCallback((p: SafePlayer) => {
     const v = live.current.volume
     p.setVolume(v.level)
-    if (v.muted) p.mute()
+    if (isSilent(v)) p.mute() // slider at 0 counts as muted (see isSilent)
     else p.unMute()
   }, [])
 
