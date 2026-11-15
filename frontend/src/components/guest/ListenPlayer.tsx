@@ -7,8 +7,11 @@ import { expectedPositionMs, looksLikeAd, needsSeek, SYNC_INTERVAL_MS, type List
 import type { QueueItem } from '../../types/ws'
 import { iframeAlive, makeSafe, PLAYER_OPTS, type RawPlayer, type SafePlayer } from '../player'
 
-/** If a song hasn't started this long after loading, the browser probably blocked sound. */
-const BLOCKED_AFTER_MS = 4000
+/** A new track that hasn't started gets play() retried this often, this many times, before we
+ *  conclude the browser blocked it and ask for a tap. Covers slow loads and windows that were in
+ *  the background when the song changed (browsers may defer starting media there). */
+const START_RETRY_MS = 2500
+const START_RETRIES = 3
 
 /**
  * A guest's own player, following the host's timeline ("listen on this device").
@@ -36,6 +39,8 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
     setStatus(s)
   }, [])
 
+  // YouTube's player remembers its own volume/mute (in youtube.com storage) and re-applies it when
+  // a new video loads, so ours is re-applied whenever playback starts, not only before loading.
   const applyVolume = useCallback((p: SafePlayer) => {
     const v = live.current.volume
     p.setVolume(v.level)
@@ -59,7 +64,9 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       lastTickRef.current = null
       return
     }
-    if (state === PlayerState.Paused || state === PlayerState.Cued) p.play()
+    // Stuck before starting (deferred in a background window, or slow): nudge it. ENDED is left
+    // alone: this device finished early and simply waits for the host's next song.
+    if (state === PlayerState.Paused || state === PlayerState.Cued || state === PlayerState.Unstarted) p.play()
     const prev = lastTickRef.current
     lastTickRef.current = { actual: actualMs, at: now }
     if (prev && looksLikeAd(prev.actual, actualMs, now - prev.at, state === PlayerState.Playing)) {
@@ -76,6 +83,18 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
   useEffect(() => {
     const id = setInterval(tick, SYNC_INTERVAL_MS)
     return () => clearInterval(id)
+  }, [tick])
+
+  // Coming back to a window that was hidden or minimized: catch up right away.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        lastTickRef.current = null
+        tick()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
   }, [tick])
 
   // Host paused, resumed or seeked: react right away instead of waiting for the next tick.
@@ -106,13 +125,25 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       return
     }
     player.load(item.song.videoId, expectedPositionMs(tl) / 1000)
+    lastStateRef.current = PlayerState.Unstarted // the previous track's state no longer applies
     setStatusBoth('loading')
-    blockedTimerRef.current = setTimeout(() => {
+    // Make sure the new track really starts: retry play() a few times before asking for a tap.
+    let attempt = 0
+    const check = () => {
       const st = lastStateRef.current
-      if (statusRef.current === 'loading' && st !== PlayerState.Playing && st !== PlayerState.Buffering && !live.current.timeline.paused) {
+      if (statusRef.current !== 'loading' || live.current.timeline.paused || st === PlayerState.Playing) return
+      if (attempt < START_RETRIES) {
+        attempt++
+        if (st !== PlayerState.Buffering) {
+          player.seek(expectedPositionMs(live.current.timeline) / 1000)
+          player.play()
+        }
+        blockedTimerRef.current = setTimeout(check, START_RETRY_MS)
+      } else if (st !== PlayerState.Buffering) {
         setStatusBoth('blocked')
       }
-    }, BLOCKED_AFTER_MS)
+    }
+    blockedTimerRef.current = setTimeout(check, START_RETRY_MS)
   }, [player, item, applyVolume, setStatusBoth])
 
   useEffect(
@@ -146,6 +177,13 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       lastState: () => lastStateRef.current,
       status: () => statusRef.current,
       volume: () => Number(player.raw.getVolume?.() ?? -1),
+      muted: () => player.isMuted(),
+      // Simulates YouTube's own remembered volume/mute overriding ours (as on a real browser).
+      setRawVolume: (v: number, muted = false) => {
+        player.raw.setVolume?.(v)
+        if (muted) player.raw.mute()
+        else player.raw.unMute()
+      },
       simulateError: () => {
         player.stop()
         setStatusBoth('error')
@@ -171,7 +209,11 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
     if (!isCurrent(e)) return
     lastStateRef.current = e.data
     const s = statusRef.current
-    if (e.data === PlayerState.Playing && (s === 'loading' || s === 'blocked' || s === 'paused')) setStatusBoth('playing')
+    if (e.data === PlayerState.Playing) {
+      const p = playerRef.current
+      if (p) applyVolume(p) // every start of playback: new track, resume, after an ad
+      if (s === 'loading' || s === 'blocked' || s === 'paused') setStatusBoth('playing')
+    }
     if (e.data === PlayerState.Ended) setStatusBoth('idle') // the host's next song arrives shortly
   }
 
@@ -192,9 +234,11 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
         <YouTube className="yt-fill" opts={PLAYER_OPTS} onReady={onReady} onStateChange={onStateChange} onError={onError} />
         {!item && <div className="absolute inset-0 flex items-center justify-center bg-surface px-4 text-center text-muted">{t.guest.nothingPlaying}</div>}
         {shown === 'blocked' && (
+          // A bar, not a full overlay: the YouTube play button underneath stays tappable (some
+          // browsers only start sound from a tap on the player itself).
           <button
             onClick={startListening}
-            className="absolute inset-0 flex items-center justify-center bg-black/70 text-lg font-bold text-white"
+            className="absolute inset-x-0 bottom-0 bg-accent py-3 text-base font-bold text-white shadow-lg"
             data-testid="tap-to-listen"
           >
             {t.listen.tapToStart}

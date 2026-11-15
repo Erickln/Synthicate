@@ -210,6 +210,9 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
   function onStateChange(e: YouTubeEvent<number>) {
     if (!isCurrent(e)) return
     lastStateRef.current = e.data
+    // YouTube re-applies its own remembered volume when a video loads: re-apply ours on every start
+    // (unless sound is blocked and we're intentionally playing muted until the first click).
+    if (e.data === PlayerState.Playing && playerRef.current && !soundBlockedRef.current) applyVolume(playerRef.current)
     switch (reactToState(e.data)) {
       case 'pop_next':
         live.current.send('host_pop_next', { currentItemId: loadedRef.current ?? '' })

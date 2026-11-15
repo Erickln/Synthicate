@@ -153,12 +153,41 @@ try {
 
   // 7. Song change: guests follow the host to the next song (and the failed guest recovers)
   check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').count()) >= 9, 25000), 'autoplay keeps ~10 songs queued')
+  // Real browsers: YouTube's player remembers its own volume/mute and re-applies it when a new
+  // video loads. Simulate that on both phones (ann chose 25, bob never touched his: 100).
+  await ann.evaluate(() => window.__djGuest?.setRawVolume(100, true))
+  await bob.evaluate(() => window.__djGuest?.setRawVolume(60, true))
   await host.evaluate(() => window.__djHost?.seekNearEnd(3))
   const nextTitle = await waitFor(async () => { const t = await hostNow(host); return t && t !== hostSongBefore ? t : null }, 25000)
   const followed = await waitFor(async () => (await guestNow(ann)) === nextTitle && (await guestNow(bob)) === nextTitle, 10000)
   const recovered = await ensureListening(ann)
   const dN = await settledDrift(host, ann)
   check(followed && recovered && dN < 2.5, 'guests follow the host to the next song in sync; failed guest recovers', `${nextTitle} · ${dN.toFixed(2)}s`)
+  const volAfter = await waitFor(async () => {
+    const [av, am, bv, bm] = await Promise.all([
+      ann.evaluate(() => window.__djGuest?.volume()), ann.evaluate(() => window.__djGuest?.muted()),
+      bob.evaluate(() => window.__djGuest?.volume()), bob.evaluate(() => window.__djGuest?.muted()),
+    ])
+    return av === 25 && !am && bv === 100 && !bm ? `ann=${av} bob=${bv}` : null
+  }, 8000)
+  check(volAfter, "new song keeps each guest's own volume (not YouTube's remembered one)", String(volAfter))
+
+  // 7b. Skipping (not just a natural end) also starts the new song on every guest
+  const beforeSkip = await hostNow(host)
+  await host.click('[data-testid=ctl-skip]')
+  const skipTitle = await waitFor(async () => { const t = await hostNow(host); return t && t !== beforeSkip ? t : null }, 15000)
+  const skipFollowed = await waitFor(async () => (await guestNow(ann)) === skipTitle && (await guestNow(bob)) === skipTitle, 10000)
+  const skipPlaying = (await ensureListening(ann)) && (await ensureListening(bob))
+  const dS = await settledDrift(host, bob)
+  check(skipFollowed && skipPlaying && dS < 2.5, 'after a skip, every guest plays the new song in sync', `${skipTitle} · ${dS.toFixed(2)}s`)
+
+  // 7c. Refresh keeps this device's volume (read from localStorage on mount and on each track)
+  await ann.reload()
+  await ann.waitForSelector('[data-testid=guest-page]')
+  await ensureListening(ann)
+  const sliderAfter = await ann.inputValue('[data-testid=volume-slider]')
+  const playerVolAfter = await waitFor(async () => { const v = await ann.evaluate(() => window.__djGuest?.volume()); return v === 25 ? v : null }, 8000)
+  check(sliderAfter === '25' && playerVolAfter === 25, 'page refresh keeps the volume (slider and player)', `slider=${sliderAfter} player=${playerVolAfter}`)
 
   // 8. Opt-out: "Do not listen on this device" removes the player (and is remembered)
   await bob.click('[data-testid=listen-toggle]')
@@ -169,6 +198,7 @@ try {
 
   // 8b. People list (everyone sees it) + a phone guest promoted to moderator
   check(await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-list]', 'data-count')) >= 3, 5000), 'guests see the people list', `${await bob.getAttribute('[data-testid=people-list]', 'data-count')} people`)
+  check(await waitFor(async () => (await bob.locator('[data-testid=person]').count()) >= 3, 3000), 'the people list is expanded for guests (no click needed)')
   check((await bob.locator('[data-testid=set-mod]').count()) === 0, 'only the host gets promote buttons')
   const annRow = host.locator('[data-testid=person]').filter({ hasText: 'ann' })
   await annRow.locator('[data-testid=set-mod]').click()
@@ -219,7 +249,8 @@ try {
   void r1
 
   // 10. Song limit (default none), lock, host pick, pin badges
-  for (const q of ['gorillaz feel good inc', 'pharrell happy', 'michael jackson billie jean']) {
+  // Songs unlikely to be in the radio buffer or already played by earlier steps.
+  for (const q of ['tame impala the less i know the better', 'mgmt electric feel', 'phoenix lisztomania']) {
     await search(ann, q)
     if ((await firstAction(ann).getAttribute('data-state')) === 'add') await firstAction(ann).click()
     await sleep(800)

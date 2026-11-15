@@ -11,14 +11,17 @@ export function PeopleList({
   canManage,
   onSetModerator,
   collapsible = false,
+  defaultOpen = true,
 }: {
   users: RosterUser[]
   myPublicId: string | null
   canManage: boolean
   onSetModerator?: (user: RosterUser, moderator: boolean) => void
   collapsible?: boolean
+  /** Shown expanded unless the viewer collapses it: everyone (guests, moderators, host) sees who's here. */
+  defaultOpen?: boolean
 }) {
-  const [open, setOpen] = useState(!collapsible)
+  const [open, setOpen] = useState(!collapsible || defaultOpen)
   return (
     <section className="rounded-2xl bg-surface p-4" data-testid="people-list" data-count={users.length}>
       <button
