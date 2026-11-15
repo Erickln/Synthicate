@@ -193,7 +193,7 @@ try {
   check((await activeCode()) === code && (await nowTitle()) === before.title, 'refresh keeps the same party and song', before.title ?? '')
   check((resumedAt ?? 0) >= before.t - 2, 'refresh resumes at the server position', `before=${before.t.toFixed(1)}s after=${resumedAt?.toFixed(1)}s`)
 
-  // 11b. Playlist import (host only, Admin Panel): a public YouTube Music playlist lands in the queue
+  // 11b. Playlist import (host only, controls panel): a public YouTube Music playlist lands in the queue
   const before11b = await rows.count()
   await admin()
   await page.fill('[data-testid=import-url]', 'https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i')

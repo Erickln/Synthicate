@@ -1,7 +1,7 @@
 import { QRCodeSVG } from 'qrcode.react'
 import { t } from '../../i18n/en'
 
-/** Join QR + link (hidden by default; Q or the Admin Panel shows it). */
+/** Join QR + link (hidden by default; Q or Show QR in the controls shows it). */
 export function JoinPanel({ url, compact = false }: { url: string; compact?: boolean }) {
   return (
     <section className={`glass flex shrink-0 items-center gap-4 rounded-3xl text-left ${compact ? 'p-3' : 'p-4'}`} data-testid="join-panel">

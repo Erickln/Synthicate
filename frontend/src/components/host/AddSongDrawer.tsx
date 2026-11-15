@@ -11,7 +11,7 @@ import { CloseIcon } from '../icons'
 /**
  * The host's search-and-add drawer (on the streamed screen, over the player). Same search as
  * guests; the host is exempt from the song limit and the lock, and their songs are "Host picks".
- * Playlist import lives in the Admin Panel.
+ * Playlist import lives in the host controls panel.
  */
 export function AddSongDrawer({
   send,

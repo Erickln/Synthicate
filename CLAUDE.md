@@ -330,7 +330,7 @@ Each service's commands are filled in as that phase lands.
 | 9 | **Roles + host tools**: moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, Copy public link | ✅ |
 | 10 | **Vote-first queue + redesign**: votes → tier → fairness → time; imports at 0 votes (the importer can't vote them); PC-first dark glass UI (now a two-column split: Now Playing + controls | queue + collapsible people) | ✅ |
 
-**Status:** Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports the importer can't vote, PC-first glass redesign with Admin Panel and people drawer). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
+**Status:** Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports the importer can't vote, PC-first glass redesign; since then a two-column split with inline controls and a collapsible people list, and the slider at 0 mutes). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
 
 **Maintenance checks:** `cd backend && go run golang.org/x/vuln/cmd/govulncheck@latest ./...`, `cd frontend && npm audit --omit=dev`, `search-service/.venv/bin/pip-audit -r search-service/requirements.txt`.
 
