@@ -1,7 +1,28 @@
 import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
-import { VoteIcon } from '../icons'
+import { PinIcon, StarIcon, VoteIcon } from '../icons'
+
+/** "Host pick" / "Pinned by host" badges (shared by the guest queue and now-playing card). */
+export function HostBadges({ item }: { item: QueueItem }) {
+  if (!item.byHost && !item.pinned) return null
+  return (
+    <span className="mt-0.5 flex flex-wrap gap-1.5">
+      {item.pinned && (
+        <span className="inline-flex items-center gap-1 rounded bg-warn/15 px-1.5 py-0.5 text-xs font-semibold text-warn" data-testid="badge-pinned">
+          <PinIcon className="h-3 w-3" />
+          {t.guest.pinnedByHost}
+        </span>
+      )}
+      {item.byHost && (
+        <span className="inline-flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-semibold text-accent-2" data-testid="badge-host-pick">
+          <StarIcon className="h-3 w-3" />
+          {t.guest.hostPick}
+        </span>
+      )}
+    </span>
+  )
+}
 
 export function QueueList({
   queue,
@@ -28,6 +49,8 @@ export function QueueList({
             data-votes={item.votes}
             data-voted={item.votedByMe}
             data-mine={item.addedByMe}
+            data-pinned={item.pinned}
+            data-by-host={item.byHost}
           >
             <span className="w-5 shrink-0 text-right text-sm text-muted">{i + 1}</span>
             {item.song.thumbnail ? (
@@ -47,6 +70,7 @@ export function QueueList({
                   displayName(item.addedBy?.nickname, t.guest.aGuest)
                 )}
               </p>
+              <HostBadges item={item} />
             </div>
             <button
               onClick={() => onToggleVote(item)}

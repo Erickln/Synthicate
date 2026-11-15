@@ -8,7 +8,7 @@
 //      WSCLIENT (path to the wsclient binary), OUT (screenshot dir), CHROMIUM_PATH (optional).
 import { chromium } from 'playwright-core'
 import { join } from 'node:path'
-import { BASE, OUT, appErrors, cliGuest, createRoom, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
+import { BASE, OUT, appErrors, cliGuest, createRoom, dragTo, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
 
 const { ok, fail, check, finish } = reporter('Host view e2e')
 const guest = cliGuest
@@ -69,6 +69,45 @@ try {
   const after = await waitFor(async () => { const t = await nowTitle(); return t && !t.startsWith('Broken') && !t.startsWith('Get Lucky') ? t : null }, 20000)
   const notified = await waitFor(async () => ann.has(/ERROR song_unplayable/), 5000)
   check(after && notified, 'unplayable video auto-skipped + adder notified', `now=${after ?? await nowTitle()}`)
+
+  // 6b. Drag-and-drop: drag the last song to the top -> pinned there (guests see it pinned)
+  const rows = page.locator('[data-testid=queue-item]')
+  await waitFor(async () => (await rows.count()) >= 3, 15000)
+  const dragged = await rows.last().getAttribute('data-title')
+  await dragTo(page, rows.last().locator('[data-testid=drag-handle]'), rows.first())
+  const pinnedTop = await waitFor(async () => (await rows.first().getAttribute('data-title')) === dragged && (await rows.first().getAttribute('data-pinned')) === 'true')
+  check(pinnedTop && (await waitFor(async () => bob.has(/pinned/), 5000)), 'drag to top pins the song (guests see it pinned)', dragged ?? '')
+  await shot('6-pinned.png')
+
+  // 6c. A new real request (normally above autoplay) can't take the pinned slot
+  ann.say('find michael jackson billie jean')
+  const holds = await waitFor(async () => (await rows.first().getAttribute('data-title')) === dragged && (await rows.nth(1).getAttribute('data-autoplay')) === 'false', 15000)
+  check(holds, 'pinned song holds its slot above a new real request')
+
+  // 6d. Unpin -> back to vote order (the real request goes first again)
+  await rows.first().locator('[data-testid=unpin]').click()
+  const unpinned = await waitFor(async () => (await rows.first().getAttribute('data-autoplay')) === 'false' && (await page.locator('[data-testid=queue-item][data-pinned=true]').count()) === 0)
+  check(unpinned, 'unpin returns the song to vote order')
+
+  // 6e. Host adds a song from the drawer (A key) -> "Host pick"
+  await page.keyboard.press('a')
+  await page.waitForSelector('[data-testid=add-song-drawer]')
+  await page.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'daft punk around the world')
+  await waitFor(async () => (await page.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  await page.screenshot({ path: join(OUT, '7-add-drawer.png') })
+  await page.locator('[data-testid=add-song-drawer] [data-testid=search-result]').first().locator('[data-testid=result-action]').click()
+  const picked = await waitFor(async () => (await page.locator('[data-testid=queue-item][data-by-host=true]').count()) > 0)
+  await page.keyboard.press('Escape')
+  const drawerClosed = await waitFor(async () => (await page.locator('[data-testid=add-song-drawer]').count()) === 0, 3000)
+  check(picked && drawerClosed && (await waitFor(async () => bob.has(/host pick/), 5000)), 'host adds a song from the drawer ("Host pick" for guests)')
+
+  // 6f. Songs-per-person limit: 1 blocks ann (she has 1 waiting), back to unlimited
+  await page.selectOption('[data-testid=ctl-song-limit]', '1')
+  check(await waitFor(async () => bob.has(/limit 1\/person/), 5000), 'limit change reaches guests')
+  ann.say('find bruno mars uptown funk')
+  check(await waitFor(async () => ann.has(/ERROR cap_reached/), 10000), 'limit 1 blocks a guest who already has 1 waiting')
+  await page.selectOption('[data-testid=ctl-song-limit]', '0')
+  check(await waitFor(async () => (await page.inputValue('[data-testid=ctl-song-limit]')) === '0'), 'limit back to unlimited')
 
   // 7. Lock (L key): adds blocked
   await page.keyboard.press('l')

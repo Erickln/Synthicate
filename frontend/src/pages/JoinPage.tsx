@@ -8,7 +8,7 @@ import { useRoomConnection } from '../hooks/useRoomConnection'
 import { useSongSearch } from '../hooks/useSongSearch'
 import { t } from '../i18n/en'
 import { isValidRoomCode } from '../lib/api'
-import { MAX_PENDING, myPendingCount } from '../lib/guest'
+import { myPendingCount } from '../lib/guest'
 import { getNickname, hasChosenNickname, setNickname } from '../lib/identity'
 import { useRoomStore } from '../stores/roomStore'
 import type { QueueItem, Song } from '../types/ws'
@@ -52,12 +52,13 @@ interface Pending {
 function GuestRoom({ code, nickname, onRename }: { code: string; nickname: string; onRename: (n: string) => void }) {
   // Changing the nickname reconnects (it's part of join_room) and applies to future songs.
   const send = useRoomConnection(code, { nickname })
-  const { status, queue, nowPlaying, paused, locked, hostConnected, synced, end, lastError } = useRoomStore()
+  const { status, queue, nowPlaying, paused, locked, songLimit, hostConnected, synced, end, lastError } = useRoomStore()
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Record<string, Pending>>({})
   const search = useSongSearch(query)
   const mine = myPendingCount(queue)
+  const atLimit = songLimit > 0 && mine >= songLimit
   const searching = query.trim().length > 0
   const online = status === 'open'
 
@@ -90,8 +91,13 @@ function GuestRoom({ code, nickname, onRename }: { code: string; nickname: strin
           <div className="sticky top-[4.25rem] z-10 -mx-4 bg-bg/90 px-4 py-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0">
             <SearchBar value={query} onChange={setQuery} />
           </div>
-          <p className={`px-1 text-sm ${mine >= MAX_PENDING ? 'text-warn' : 'text-muted'}`} data-testid="pending-count" data-count={mine}>
-            {mine >= MAX_PENDING && !locked ? t.guest.capReached : t.guest.yourSongs(mine, MAX_PENDING)}
+          <p
+            className={`px-1 text-sm ${atLimit ? 'text-warn' : 'text-muted'}`}
+            data-testid="pending-count"
+            data-count={mine}
+            data-limit={songLimit}
+          >
+            {atLimit && !locked ? t.guest.capReached(songLimit) : t.guest.yourSongs(mine, songLimit)}
           </p>
           <SearchResults
             search={search}
@@ -99,6 +105,7 @@ function GuestRoom({ code, nickname, onRename }: { code: string; nickname: strin
             nowPlaying={nowPlaying}
             locked={locked}
             pending={mine}
+            songLimit={songLimit}
             isPending={isPending}
             onAdd={add}
             onToggleVote={toggleVote}

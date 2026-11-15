@@ -231,7 +231,7 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 	isHostMsg := false
 	switch env.Type {
 	case TypeSongError, TypeHostPopNext, TypeHostSkip, TypeHostRemoveSong, TypeHostPause, TypeHostResume,
-		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom:
+		TypeHostBanGuest, TypeHostLockQueue, TypeHostCloseRoom, TypeHostMoveSong, TypeHostUnpinSong, TypeHostSongLimit:
 		isHostMsg = true
 	}
 	if isHostMsg && !c.isHost {
@@ -348,6 +348,43 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		r.Locked = p.Locked
 		queueChanged = true
 
+	case TypeHostMoveSong:
+		var p MovePayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.MoveItem(p.ItemID, p.ToIndex); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeHostUnpinSong:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.UnpinItem(p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeHostSongLimit:
+		var p SongLimitPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.SongLimit == p.Limit {
+			return false
+		}
+		if err := r.SetSongLimit(p.Limit); err != nil {
+			failErr(err)
+			return false
+		}
+		rh.log.Info("song limit changed", "limit", p.Limit)
+		queueChanged = true
+
 	case TypeHostCloseRoom:
 		rh.log.Info("room closed by host")
 		rh.closeRoom(ReasonClosedByHost)
@@ -432,7 +469,7 @@ func (rh *RoomHub) queueMsg(viewer *Client) []byte {
 	for i := range rh.room.Queue {
 		q[i] = toDTO(rh.code, &rh.room.Queue[i], viewer.guestID)
 	}
-	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked})
+	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit})
 }
 
 func (rh *RoomHub) nowPlayingMsg(viewer *Client) []byte {

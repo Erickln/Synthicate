@@ -41,3 +41,12 @@ export const PlusIcon = ({ className }: P) => (
 export const AlertIcon = ({ className }: P) => (
   <svg {...base(className)}><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 5a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0V8a1 1 0 0 1 1-1Zm0 8.5a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5Z" /></svg>
 )
+export const PinIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M15.3 2.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1-.36 1.65l-3.1 1.2-3.66 3.66.73 4.04a1 1 0 0 1-1.7.88L10 15.12l-5.3 5.3a1 1 0 0 1-1.4-1.42L8.6 13.7 5.03 10.1a1 1 0 0 1 .89-1.69l4.03.73 3.66-3.66 1.2-3.1a1 1 0 0 1 .5-.08Z" /></svg>
+)
+export const StarIcon = ({ className }: P) => (
+  <svg {...base(className)}><path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.35 6.2 20.4l1.1-6.47L2.6 9.35l6.5-.95L12 2.5Z" /></svg>
+)
+export const GripIcon = ({ className }: P) => (
+  <svg {...base(className)}><circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" /></svg>
+)

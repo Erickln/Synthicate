@@ -5,6 +5,7 @@ import type { ConnStatus } from '../../lib/socket'
 import type { QueueItem } from '../../types/ws'
 import { ConnectionPill } from '../common'
 import { AlertIcon, LockIcon, PauseIcon, PencilIcon, PlayIcon } from '../icons'
+import { HostBadges } from './QueueList'
 
 export function NicknamePrompt({
   initial,
@@ -117,6 +118,7 @@ export function NowPlayingCard({ item, paused, queued }: { item: QueueItem | nul
                 ? t.guest.autoplay
                 : t.guest.requestedBy(item.addedByMe ? t.guest.you : displayName(item.addedBy?.nickname, t.guest.aGuest))}
             </p>
+            <HostBadges item={item} />
           </>
         ) : (
           <p className="text-sm text-muted">{queued > 0 ? t.guest.waitingForHost : t.guest.nothingPlaying}</p>

@@ -10,6 +10,8 @@ export function item(id: string, extra: Partial<QueueItem> = {}): QueueItem {
     addedByMe: false,
     isAutoplay: false,
     addedAt: '2026-01-01T00:00:00Z',
+    byHost: false,
+    pinned: false,
     ...extra,
   }
 }

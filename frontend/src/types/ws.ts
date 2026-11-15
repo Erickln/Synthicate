@@ -23,6 +23,8 @@ export interface QueueItem {
   addedByMe: boolean
   isAutoplay: boolean
   addedAt: string
+  byHost: boolean // "Host pick"
+  pinned: boolean // "Pinned by host": holds its slot regardless of votes
 }
 
 // ---- Client -> server ----
@@ -40,7 +42,13 @@ export interface ClientPayloads {
   host_ban_guest: { publicId: string }
   host_lock_queue: { locked: boolean }
   host_close_room: Record<string, never>
+  host_move_song: { itemId: string; toIndex: number }
+  host_unpin_song: { itemId: string }
+  host_set_song_limit: { limit: number }
 }
+
+/** Host "songs per person" choices; 0 = unlimited (the default). */
+export const SONG_LIMITS = [0, 1, 2, 3, 5, 10] as const
 
 export type ClientMessageType = keyof ClientPayloads
 
@@ -51,7 +59,7 @@ export type RoomClosedReason = 'closed_by_host' | 'expired'
 
 export interface ServerPayloads {
   joined: { role: Role; publicId: string; code: string }
-  queue_updated: { queue: QueueItem[]; locked: boolean }
+  queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number }
   now_playing: { item: QueueItem | null; paused: boolean }
   host_status: { connected: boolean }
   room_closed: { reason: RoomClosedReason }

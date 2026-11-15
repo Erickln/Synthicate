@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { ConfirmDialog, ConnectionPill, EndScreen, Toasts } from '../components/common'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
+import { AddSongDrawer } from '../components/host/AddSongDrawer'
 import { HostControls, NowPlaying, RoomCodePanel, UpNext } from '../components/host/HostPanels'
+import { SortableQueue } from '../components/host/SortableQueue'
 import { usePublicUrl } from '../hooks/usePublicUrl'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { t } from '../i18n/en'
@@ -26,10 +28,12 @@ export default function HostPage() {
 function HostRoom({ code, token }: { code: string; token: string }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
-  const { status, queue, nowPlaying, paused, locked, end, snapshotHadSong } = useRoomStore()
+  const { status, queue, nowPlaying, paused, locked, songLimit, end, snapshotHadSong } = useRoomStore()
   const playerRef = useRef<HostPlayerHandle>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [dialog, setDialog] = useState<Dialog>(null)
+  const [adding, setAdding] = useState(false)
+  const closeDrawer = useCallback(() => setAdding(false), [])
   const online = status === 'open'
 
   // A closed room's token is useless; forget it so the landing page stops offering it.
@@ -52,7 +56,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
   // Keyboard shortcuts (ignored while typing or while a dialog is open).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog || e.ctrlKey || e.metaKey || e.altKey) return
+      if (dialog || adding || e.ctrlKey || e.metaKey || e.altKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
       switch (e.key.toLowerCase()) {
@@ -68,6 +72,12 @@ function HostRoom({ code, token }: { code: string; token: string }) {
         case 'h':
           setControlsVisible((v) => !v)
           break
+        case 'a':
+          if (online) {
+            setControlsVisible(true)
+            setAdding(true)
+          }
+          break
         default:
           return
       }
@@ -75,7 +85,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, skip, togglePause, toggleLock])
+  }, [dialog, adding, online, skip, togglePause, toggleLock])
 
   if (end) return <EndScreen reason={end} />
 
@@ -95,6 +105,9 @@ function HostRoom({ code, token }: { code: string; token: string }) {
             onLockToggle={toggleLock}
             onEnd={() => setDialog({ kind: 'end' })}
             onHide={() => setControlsVisible(false)}
+            onAddSong={() => setAdding(true)}
+            songLimit={songLimit}
+            onSongLimit={(limit) => send('host_set_song_limit', { limit })}
           />
         )}
       </div>
@@ -106,12 +119,17 @@ function HostRoom({ code, token }: { code: string; token: string }) {
           </div>
         )}
         <RoomCodePanel code={code} url={joinUrl(publicBase, code)} />
-        <UpNext
-          queue={queue}
-          showControls={controlsVisible && online}
-          onRemove={(item) => send('host_remove_song', { itemId: item.id })}
-          onBan={(item) => setDialog({ kind: 'ban', item })}
-        />
+        {controlsVisible && online ? (
+          <SortableQueue
+            queue={queue}
+            onMove={(item, toIndex) => send('host_move_song', { itemId: item.id, toIndex })}
+            onUnpin={(item) => send('host_unpin_song', { itemId: item.id })}
+            onRemove={(item) => send('host_remove_song', { itemId: item.id })}
+            onBan={(item) => setDialog({ kind: 'ban', item })}
+          />
+        ) : (
+          <UpNext queue={queue} showControls={false} onRemove={() => {}} onBan={() => {}} />
+        )}
       </aside>
 
       {dialog?.kind === 'end' && (
@@ -137,6 +155,7 @@ function HostRoom({ code, token }: { code: string; token: string }) {
           }}
         />
       )}
+      {adding && controlsVisible && online && <AddSongDrawer send={send} queue={queue} nowPlaying={nowPlaying} onClose={closeDrawer} />}
       <Toasts />
     </div>
   )

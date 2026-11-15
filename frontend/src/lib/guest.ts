@@ -1,12 +1,10 @@
 // Pure helpers for the Guest view.
 import type { QueueItem, Song } from '../types/ws'
 
-export const MAX_PENDING = 3
-
 export type SongStatus =
   | { kind: 'add' } // not in the queue
-  | { kind: 'autoplay'; item: QueueItem } // queued as autoplay: adding promotes it (cap/lock apply)
-  | { kind: 'queued'; item: QueueItem } // a real request: tapping votes (no cap/lock)
+  | { kind: 'autoplay'; item: QueueItem } // queued as autoplay: adding promotes it (limit/lock apply)
+  | { kind: 'queued'; item: QueueItem } // a real request: tapping votes (no limit/lock)
   | { kind: 'playing' }
 
 /** Where a search result stands relative to the live queue. */
@@ -22,10 +20,10 @@ export const myPendingCount = (queue: QueueItem[]): number => queue.filter((i) =
 
 export type BlockReason = 'locked' | 'cap' | null
 
-/** Why this guest can't add a new song right now (votes are never blocked). */
-export function addBlockReason(locked: boolean, pending: number): BlockReason {
+/** Why this guest can't add a new song right now (votes are never blocked). limit 0 = unlimited. */
+export function addBlockReason(locked: boolean, pending: number, limit: number): BlockReason {
   if (locked) return 'locked'
-  if (pending >= MAX_PENDING) return 'cap'
+  if (limit > 0 && pending >= limit) return 'cap'
   return null
 }
 

@@ -30,7 +30,10 @@ type QueueItem struct {
 	Voters     []string  `bson:"voters"`
 	IsAutoplay bool      `bson:"isAutoplay"`
 	AddedAt    time.Time `bson:"addedAt"`
-	Seq        int64     `bson:"seq"` // per-room insertion order; final sort tie-break
+	Seq        int64     `bson:"seq"`     // per-room insertion order; final sort tie-break
+	ByHost     bool      `bson:"byHost"`  // added (or promoted from autoplay) by the host: "Host pick"
+	Pinned     bool      `bson:"pinned"`  // the host dragged it: it holds PinSlot regardless of votes
+	PinSlot    int       `bson:"pinSlot"` // 0-based queue position while pinned ("N songs from now")
 }
 
 // Room is the persisted state of one party. It is never serialized to clients directly.
@@ -47,6 +50,7 @@ type Room struct {
 	Locked            bool           `bson:"locked"`
 	Paused            bool           `bson:"paused"`
 	NextSeq           int64          `bson:"nextSeq"`
+	SongLimit         int            `bson:"songLimit"` // max waiting songs per guest; 0 = unlimited (host exempt)
 	CreatedAt         time.Time      `bson:"createdAt"`
 	UpdatedAt         time.Time      `bson:"updatedAt"`
 	ExpiresAt         time.Time      `bson:"expiresAt"`

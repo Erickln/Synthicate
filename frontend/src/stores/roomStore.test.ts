@@ -9,7 +9,9 @@ describe('applyServerMessage', () => {
       role: 'host', publicId: 'abc', code: 'K7RM', end: null,
     })
     const q = [item('a')]
-    expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: true } }).patch).toEqual({ queue: q, locked: true, synced: true })
+    expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: true, songLimit: 2 } }).patch).toEqual({
+      queue: q, locked: true, songLimit: 2, synced: true,
+    })
   })
   it('records whether the first now_playing snapshot had a song, only once', () => {
     const first = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false } }).patch
@@ -25,7 +27,7 @@ describe('applyServerMessage', () => {
   it('turns errors into localized toasts, but not terminal ones', () => {
     const r = applyServerMessage(s0, { type: 'error', payload: { code: 'cap_reached', message: 'x', requestId: 'r1' } })
     expect(r.patch.lastError).toEqual({ code: 'cap_reached', requestId: 'r1' })
-    expect(r.toast?.text).toMatch(/3 songs/)
+    expect(r.toast?.text).toMatch(/song limit/)
     expect(applyServerMessage(s0, { type: 'error', payload: { code: 'banned', message: 'x' } }).toast).toBeUndefined()
     expect(applyServerMessage(s0, { type: 'error', payload: { code: 'song_unplayable', message: 'x' } }).toast?.kind).toBe('info')
   })

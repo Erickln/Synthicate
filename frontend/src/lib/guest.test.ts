@@ -26,11 +26,13 @@ describe('myPendingCount', () => {
 })
 
 describe('addBlockReason', () => {
-  it('blocks on lock first, then the 3-song cap', () => {
-    expect(addBlockReason(false, 2)).toBeNull()
-    expect(addBlockReason(false, 3)).toBe('cap')
-    expect(addBlockReason(true, 0)).toBe('locked')
-    expect(addBlockReason(true, 3)).toBe('locked')
+  it('blocks on lock first, then the host-set limit (0 = unlimited)', () => {
+    expect(addBlockReason(false, 50, 0)).toBeNull()
+    expect(addBlockReason(false, 1, 2)).toBeNull()
+    expect(addBlockReason(false, 2, 2)).toBe('cap')
+    expect(addBlockReason(false, 5, 2)).toBe('cap') // limit lowered below what they have
+    expect(addBlockReason(true, 0, 0)).toBe('locked')
+    expect(addBlockReason(true, 3, 3)).toBe('locked')
   })
 })
 

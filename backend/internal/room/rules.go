@@ -1,6 +1,7 @@
 package room
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,11 +14,13 @@ import (
 // Queue rules. All functions here are pure state transitions on *Room: no I/O, no locking.
 // The hub's per-room actor goroutine is the only caller, which serializes access.
 
+// AllowedSongLimits are the host's "songs per person" choices; 0 means unlimited (the default).
+var AllowedSongLimits = []int{0, 1, 2, 3, 5, 10}
+
 const (
-	MaxPendingPerGuest = 3
-	RecentlyPlayedMax  = 50
-	MaxSongSeconds     = 600
-	maxSongText        = 200
+	RecentlyPlayedMax = 50
+	MaxSongSeconds    = 600
+	maxSongText       = 200
 )
 
 // Rule error codes, shared with the WebSocket protocol.
@@ -28,6 +31,7 @@ const (
 	CodeAlreadyVoted   = "already_voted"
 	CodeItemNotFound   = "item_not_found"
 	CodeInvalidSong    = "invalid_song"
+	CodeInvalidLimit   = "invalid_message"
 )
 
 // RuleError is a rejected action with a client-facing code.
@@ -85,10 +89,10 @@ func validThumbnail(raw string) bool {
 // AddSong handles a guest's request:
 //   - already playing     -> already_playing
 //   - already requested   -> counts as an upvote (already_voted if they voted)
-//   - queued as autoplay  -> promoted to a real request by this guest (cap/lock apply)
-//   - new                 -> added with the adder's vote (cap/lock apply)
+//   - queued as autoplay  -> promoted to a real request by this guest (limit/lock apply)
+//   - new                 -> added with the adder's vote (limit/lock apply)
 //
-// The host is exempt from the cap and the lock.
+// The host is exempt from the song limit and the lock; their songs are marked ByHost.
 func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) error {
 	s.Title = strings.TrimSpace(s.Title)
 	s.Artist = strings.TrimSpace(s.Artist)
@@ -115,6 +119,7 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 		it.AddedBy = &Guest{GuestID: a.GuestID, Nickname: a.Nickname}
 		it.AddedAt = now
 		it.Seq = r.nextSeq()
+		it.ByHost = a.IsHost
 		if !slices.Contains(it.Voters, a.GuestID) {
 			it.Voters = append(it.Voters, a.GuestID)
 		}
@@ -131,6 +136,7 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 		Voters:  []string{a.GuestID},
 		AddedAt: now,
 		Seq:     r.nextSeq(),
+		ByHost:  a.IsHost,
 	})
 	r.SortQueue()
 	return nil
@@ -143,9 +149,19 @@ func (r *Room) checkCanRequest(a Actor) error {
 	if r.Locked {
 		return ruleErr(CodeQueueLocked, "the host locked the queue")
 	}
-	if r.PendingCount(a.GuestID) >= MaxPendingPerGuest {
-		return ruleErr(CodeCapReached, "you already have 3 songs waiting; wait until one plays")
+	if r.SongLimit > 0 && r.PendingCount(a.GuestID) >= r.SongLimit {
+		return ruleErr(CodeCapReached, fmt.Sprintf("the limit is %d waiting songs per person; wait until one of yours plays", r.SongLimit))
 	}
+	return nil
+}
+
+// SetSongLimit changes the per-guest limit of waiting songs (host action). 0 = unlimited.
+// Lowering it never removes songs; it only blocks new adds until a guest is under the limit.
+func (r *Room) SetSongLimit(limit int) error {
+	if !slices.Contains(AllowedSongLimits, limit) {
+		return ruleErr(CodeInvalidLimit, fmt.Sprintf("song limit must be one of %v (0 = unlimited)", AllowedSongLimits))
+	}
+	r.SongLimit = limit
 	return nil
 }
 
@@ -189,28 +205,98 @@ func (r *Room) RemoveItem(itemID string) error {
 	return nil
 }
 
-// SortQueue orders the queue: real requests before autoplay, then votes desc, then the adder
-// with the fewest songs played so far (fairness), then oldest first, then ID for determinism.
+// SortQueue lays out the queue. Unpinned songs are ordered by: real requests before autoplay,
+// votes desc, the adder with the fewest songs played so far (fairness), oldest first, insertion
+// order. Songs the host pinned keep their slot no matter the votes; unpinned songs fill around them.
 func (r *Room) SortQueue() {
-	sort.SliceStable(r.Queue, func(i, j int) bool {
-		a, b := &r.Queue[i], &r.Queue[j]
-		if a.IsAutoplay != b.IsAutoplay {
-			return !a.IsAutoplay
+	var pinned, free []QueueItem
+	for _, it := range r.Queue {
+		if it.Pinned {
+			pinned = append(pinned, it)
+		} else {
+			free = append(free, it)
 		}
-		if va, vb := len(a.Voters), len(b.Voters); va != vb {
-			return va > vb
+	}
+	sort.SliceStable(free, func(i, j int) bool { return r.voteLess(&free[i], &free[j]) })
+	sort.SliceStable(pinned, func(i, j int) bool {
+		if pinned[i].PinSlot != pinned[j].PinSlot {
+			return pinned[i].PinSlot < pinned[j].PinSlot
 		}
-		if pa, pb := r.playedBy(a), r.playedBy(b); pa != pb {
-			return pa < pb
-		}
-		if !a.AddedAt.Equal(b.AddedAt) {
-			return a.AddedAt.Before(b.AddedAt)
-		}
-		if a.Seq != b.Seq {
-			return a.Seq < b.Seq
-		}
-		return a.ID < b.ID
+		return pinned[i].Seq < pinned[j].Seq
 	})
+	out := make([]QueueItem, 0, len(r.Queue))
+	pi, fi := 0, 0
+	for len(out) < len(r.Queue) {
+		if pi < len(pinned) && (pinned[pi].PinSlot <= len(out) || fi >= len(free)) {
+			pinned[pi].PinSlot = len(out) // normalize: a slot past the end becomes the real position
+			out = append(out, pinned[pi])
+			pi++
+		} else {
+			out = append(out, free[fi])
+			fi++
+		}
+	}
+	r.Queue = out
+}
+
+func (r *Room) voteLess(a, b *QueueItem) bool {
+	if a.IsAutoplay != b.IsAutoplay {
+		return !a.IsAutoplay
+	}
+	if va, vb := len(a.Voters), len(b.Voters); va != vb {
+		return va > vb
+	}
+	if pa, pb := r.playedBy(a), r.playedBy(b); pa != pb {
+		return pa < pb
+	}
+	if !a.AddedAt.Equal(b.AddedAt) {
+		return a.AddedAt.Before(b.AddedAt)
+	}
+	if a.Seq != b.Seq {
+		return a.Seq < b.Seq
+	}
+	return a.ID < b.ID
+}
+
+// MoveItem pins a song at queue position toIndex (host drag-and-drop). If another pinned song
+// already holds that slot, it (and any pin it then collides with) moves down one.
+func (r *Room) MoveItem(itemID string, toIndex int) error {
+	i := r.indexByID(itemID)
+	if i < 0 {
+		return ruleErr(CodeItemNotFound, "that song is no longer in the queue")
+	}
+	to := max(0, min(toIndex, len(r.Queue)-1))
+	r.Queue[i].Pinned = true
+	r.Queue[i].PinSlot = to
+	// Resolve collisions: other pins at or below the new slot, in slot order, get pushed down.
+	var others []*QueueItem
+	for k := range r.Queue {
+		if k != i && r.Queue[k].Pinned && r.Queue[k].PinSlot >= to {
+			others = append(others, &r.Queue[k])
+		}
+	}
+	sort.SliceStable(others, func(a, b int) bool { return others[a].PinSlot < others[b].PinSlot })
+	next := to + 1
+	for _, o := range others {
+		if o.PinSlot < next {
+			o.PinSlot = next
+		}
+		next = o.PinSlot + 1
+	}
+	r.SortQueue()
+	return nil
+}
+
+// UnpinItem returns a pinned song to vote order.
+func (r *Room) UnpinItem(itemID string) error {
+	i := r.indexByID(itemID)
+	if i < 0 {
+		return ruleErr(CodeItemNotFound, "that song is no longer in the queue")
+	}
+	r.Queue[i].Pinned = false
+	r.Queue[i].PinSlot = 0
+	r.SortQueue()
+	return nil
 }
 
 func (r *Room) playedBy(it *QueueItem) int {
@@ -242,7 +328,15 @@ func (r *Room) Advance(currentFailed bool) *QueueItem {
 		r.SortQueue()
 		next := r.Queue[0]
 		r.Queue = slices.Delete(r.Queue, 0, 1)
+		next.Pinned, next.PinSlot = false, 0
 		r.NowPlaying = &next
+		// Pinned slots mean "N songs from now": everything moved up by one.
+		for k := range r.Queue {
+			if r.Queue[k].Pinned && r.Queue[k].PinSlot > 0 {
+				r.Queue[k].PinSlot--
+			}
+		}
+		r.SortQueue()
 		if next.AddedBy != nil && !next.IsAutoplay {
 			if r.PlayedCounts == nil {
 				r.PlayedCounts = map[string]int{}

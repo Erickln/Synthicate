@@ -2,7 +2,8 @@ import { QRCodeSVG } from 'qrcode.react'
 import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
-import { BanIcon, CloseIcon, LockIcon, PauseIcon, PlayIcon, SkipIcon, UnlockIcon, VoteIcon } from '../icons'
+import { BanIcon, CloseIcon, LockIcon, PauseIcon, PinIcon, PlayIcon, PlusIcon, SkipIcon, StarIcon, UnlockIcon, VoteIcon } from '../icons'
+import { SONG_LIMITS } from '../../types/ws'
 
 const UP_NEXT_LIMIT = 8
 
@@ -95,6 +96,9 @@ export function UpNext({
               data-testid="queue-item"
               data-title={item.song.title}
               data-votes={item.votes}
+              data-pinned={item.pinned}
+              data-autoplay={item.isAutoplay}
+              data-by-host={item.byHost}
             >
               <span className="w-5 text-right text-muted">{i + 1}</span>
               {item.song.thumbnail ? (
@@ -114,6 +118,8 @@ export function UpNext({
                   {item.song.artist}
                 </p>
               </div>
+              {item.pinned && <PinIcon className="h-4 w-4 shrink-0 text-warn" />}
+              {item.byHost && <StarIcon className="h-4 w-4 shrink-0 text-accent-2" />}
               {!item.isAutoplay && (
                 <span className="flex shrink-0 items-center text-lg font-bold text-accent">
                   <VoteIcon className="h-5 w-5" />
@@ -159,6 +165,9 @@ export function HostControls({
   onLockToggle,
   onEnd,
   onHide,
+  onAddSong,
+  songLimit,
+  onSongLimit,
 }: {
   disabled: boolean
   paused: boolean
@@ -169,10 +178,16 @@ export function HostControls({
   onLockToggle: () => void
   onEnd: () => void
   onHide: () => void
+  onAddSong: () => void
+  songLimit: number
+  onSongLimit: (limit: number) => void
 }) {
   const btn = 'inline-flex items-center gap-2 rounded-xl bg-surface-2 px-5 py-3 font-semibold hover:bg-line disabled:opacity-40'
   return (
     <section className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface px-5 py-4" data-testid="host-controls">
+      <button className={`${btn} bg-accent text-white hover:bg-accent-2`} disabled={disabled} onClick={onAddSong} data-testid="ctl-add">
+        <PlusIcon /> {t.host.controls.addSong}
+      </button>
       <button className={btn} disabled={disabled || !canSkip} onClick={onSkip} data-testid="ctl-skip">
         <SkipIcon /> {t.host.controls.skip}
       </button>
@@ -185,9 +200,24 @@ export function HostControls({
       <button className={`${btn} text-accent-2`} disabled={disabled} onClick={onEnd} data-testid="ctl-end">
         <CloseIcon /> {t.host.controls.endParty}
       </button>
-      <span className="ml-auto hidden text-sm text-muted lg:inline">{t.host.controls.shortcuts}</span>
-      <button className="rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2" onClick={onHide}>
-        {t.host.controls.hide}
+      <label className="flex items-center gap-2 rounded-xl bg-surface-2 px-3 py-2 text-sm font-semibold">
+        {t.host.controls.songLimit}
+        <select
+          value={songLimit}
+          disabled={disabled}
+          onChange={(e) => onSongLimit(Number(e.target.value))}
+          className="rounded-lg bg-line px-2 py-1 font-bold outline-none focus:ring-2 focus:ring-accent"
+          data-testid="ctl-song-limit"
+        >
+          {SONG_LIMITS.map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? t.host.controls.unlimited : n}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button className="ml-auto rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2" onClick={onHide} title={t.host.controls.shortcuts}>
+        {t.host.controls.hide} (H)
       </button>
     </section>
   )

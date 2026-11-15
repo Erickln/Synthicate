@@ -72,7 +72,8 @@ export function cliGuest(nick, code) {
 
 /** Console errors from the app itself (YouTube's embed is noisy; ignore third-party messages). */
 export function trackConsole(page, sink) {
-  page.on('console', (m) => { if (m.type() === 'error') sink.push(m.text()) })
+  // Keep the source URL so messages from YouTube's player iframe can be told apart from ours.
+  page.on('console', (m) => { if (m.type() === 'error') sink.push(`${m.text()} @ ${m.location()?.url ?? ''}`) })
   page.on('pageerror', (e) => sink.push(String(e)))
 }
 
@@ -85,4 +86,19 @@ export async function createRoom(page) {
   await page.click('[data-testid=create-room]')
   await page.waitForURL(/\/host\/[A-Z0-9]{4}$/, { timeout: 10000 })
   return (await page.textContent('[data-testid=room-code]')).trim()
+}
+
+/** Drags `source` onto `target` with real mouse moves (dnd-kit listens to pointer events). */
+export async function dragTo(page, source, target) {
+  const s = await source.boundingBox()
+  const t = await target.boundingBox()
+  if (!s || !t) throw new Error('dragTo: element not visible')
+  const sx = s.x + s.width / 2
+  const sy = s.y + s.height / 2
+  await page.mouse.move(sx, sy)
+  await page.mouse.down()
+  await page.mouse.move(sx, sy + 12, { steps: 4 }) // pass the 5px activation distance
+  await page.mouse.move(t.x + t.width / 2, t.y + t.height * 0.35, { steps: 25 })
+  await sleep(200)
+  await page.mouse.up()
 }

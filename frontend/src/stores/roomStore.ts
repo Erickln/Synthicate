@@ -16,6 +16,8 @@ export interface RoomData {
   status: ConnStatus
   queue: QueueItem[]
   locked: boolean
+  /** Max waiting songs per guest; 0 = unlimited. */
+  songLimit: number
   nowPlaying: QueueItem | null
   paused: boolean
   hostConnected: boolean
@@ -36,6 +38,7 @@ export const initialRoomData: RoomData = {
   status: 'connecting',
   queue: [],
   locked: false,
+  songLimit: 0,
   nowPlaying: null,
   paused: false,
   hostConnected: false,
@@ -53,7 +56,7 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
     case 'joined':
       return { patch: { role: msg.payload.role, publicId: msg.payload.publicId, code: msg.payload.code, end: null } }
     case 'queue_updated':
-      return { patch: { queue: msg.payload.queue, locked: msg.payload.locked, synced: true } }
+      return { patch: { queue: msg.payload.queue, locked: msg.payload.locked, songLimit: msg.payload.songLimit ?? 0, synced: true } }
     case 'now_playing':
       return {
         patch: {

@@ -5,7 +5,7 @@
 // Real YouTube Music search results are used, so titles are read from the page, not hardcoded.
 import { chromium, devices } from 'playwright-core'
 import { join } from 'node:path'
-import { BASE, OUT, appErrors, cliGuest, createRoom, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
+import { BASE, OUT, appErrors, cliGuest, createRoom, dragTo, findChromium, reporter, sleep, trackConsole, waitFor } from './lib.mjs'
 
 const { ok, fail, check, finish } = reporter('Guest view e2e')
 const phone = { ...devices['iPhone 13'], defaultBrowserType: undefined }
@@ -92,16 +92,15 @@ try {
   await Promise.all([voteButton(ann, carlSong).click(), voteButton(bob, carlSong).click()])
   check(await waitFor(async () => (await itemIn(ann, carlSong))?.votes === 1 && (await itemIn(bob, carlSong))?.votes === 1), 'simultaneous un-votes converge (back to 1)')
 
-  // 6. 3-song cap: ann adds two more (3 pending) -> next result is blocked, counter shows 3/3
-  for (const q of ['gorillaz feel good inc', 'pharrell happy']) {
-    await search(ann, q)
+  // 6. Default: no song limit. ann adds 3 more (4 waiting) without being blocked
+  for (const q of ['gorillaz feel good inc', 'pharrell happy', 'michael jackson billie jean']) {
+    const r = await search(ann, q)
+    check(r.state === 'add', `no default limit: "${q}" can be added`, `state=${r.state}`)
     await firstAction(ann).click()
     await waitFor(async () => (await firstAction(ann).getAttribute('data-state')) === 'voted')
   }
-  const capCount = await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-count')) === '3')
-  const r4 = await search(ann, 'michael jackson billie jean')
-  check(capCount && r4.state === 'blocked-cap', '3-song cap: counter 3/3 and Add disabled', `state=${r4.state}`)
-  await ann.screenshot({ path: join(OUT, 'guest-phone-cap.png') })
+  const four = await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-count')) === '4')
+  check(four && (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '0', 'counter shows 4 waiting, unlimited')
   await clearSearch(ann)
 
   // 7. bob adds a song (used for the ban later), then the host locks the queue
@@ -128,6 +127,36 @@ try {
   await host2.goto(`${BASE}/host/${code}`)
   check(await waitFor(async () => (await ann.locator('[data-testid=banner-host-away]').count()) === 0, 10000), 'host back: banner clears')
 
+  // 8b. Host starts the party, then sets "Songs per person" to 2: ann (3+ waiting) is blocked
+  await host2.click('[data-testid=start-party]')
+  await host2.selectOption('[data-testid=ctl-song-limit]', '2')
+  const limited = await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '2')
+  const blocked = await search(ann, 'daft punk around the world')
+  check(limited && blocked.state === 'blocked-cap' && (await firstAction(ann).textContent()).includes('2/2'), 'host limit 2: guest over the limit is blocked ("2/2 waiting")', `state=${blocked.state}`)
+  await ann.screenshot({ path: join(OUT, 'guest-phone-limit.png') })
+  await host2.selectOption('[data-testid=ctl-song-limit]', '0')
+  check(await waitFor(async () => (await firstAction(ann).getAttribute('data-state')) === 'add'), 'back to unlimited: Add is enabled again')
+  await clearSearch(ann)
+
+  // 8c. Host adds a song from the drawer -> guests see "Host pick"
+  await host2.click('[data-testid=ctl-add]')
+  await host2.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
+  await waitFor(async () => (await host2.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  await host2.locator('[data-testid=add-song-drawer] [data-testid=search-result]').first().locator('[data-testid=result-action]').click()
+  await host2.click('[data-testid=close-drawer]')
+  check(await waitFor(async () => (await ann.locator('[data-testid=guest-queue-item][data-by-host=true] [data-testid=badge-host-pick]').count()) === 1), 'guests see the "Host pick" badge')
+
+  // 8d. Host drags the last song to the top -> guests see it first, "Pinned by host"
+  const hostRows = host2.locator('[data-testid=queue-item]')
+  const lastTitle = await hostRows.last().getAttribute('data-title')
+  await dragTo(host2, hostRows.last().locator('[data-testid=drag-handle]'), hostRows.first())
+  const pinnedForGuest = await waitFor(async () => {
+    const first = ann.locator('[data-testid=guest-queue-item]').first()
+    return (await first.getAttribute('data-title')) === lastTitle && (await first.locator('[data-testid=badge-pinned]').count()) === 1
+  })
+  check(pinnedForGuest, 'guests see the dragged song first with "Pinned by host"', lastTitle ?? '')
+  await ann.screenshot({ path: join(OUT, 'guest-phone-badges.png') })
+
   // 9. Rename: header updates (reconnects with the new nickname)
   await ann.click('[data-testid=change-name]')
   await ann.fill('[data-testid=nickname-input]', 'annie')
@@ -145,9 +174,7 @@ try {
   await ann.screenshot({ path: join(OUT, 'guest-phone.png') })
 
   // 11. Ban bob from the host screen -> bob sees the "removed" end screen
-  await host2.click('[data-testid=start-party]')
   const bobRow = host2.locator(`[data-testid=queue-item][data-title="${bobSong?.replace(/"/g, '\\"')}"]`)
-  await bobRow.hover()
   await bobRow.getByRole('button', { name: 'Ban' }).click()
   await host2.click('[data-testid=confirm-dialog] button:last-child')
   check(await waitFor(async () => (await bob.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'banned', 8000), 'ban: guest sees the removed screen')

@@ -25,6 +25,9 @@ const (
 	TypeHostBanGuest   = "host_ban_guest"
 	TypeHostLockQueue  = "host_lock_queue"
 	TypeHostCloseRoom  = "host_close_room"
+	TypeHostMoveSong   = "host_move_song"
+	TypeHostUnpinSong  = "host_unpin_song"
+	TypeHostSongLimit  = "host_set_song_limit"
 )
 
 // Server -> client message types.
@@ -116,6 +119,15 @@ type LockPayload struct {
 	Locked bool `json:"locked"`
 }
 
+type MovePayload struct {
+	ItemID  string `json:"itemId"`
+	ToIndex int    `json:"toIndex"`
+}
+
+type SongLimitPayload struct {
+	Limit int `json:"limit"` // 0 = unlimited
+}
+
 // --- Server -> client payloads ---
 
 type JoinedPayload struct {
@@ -138,11 +150,14 @@ type QueueItemDTO struct {
 	AddedByMe  bool      `json:"addedByMe"`
 	IsAutoplay bool      `json:"isAutoplay"`
 	AddedAt    time.Time `json:"addedAt"`
+	ByHost     bool      `json:"byHost"` // "Host pick"
+	Pinned     bool      `json:"pinned"` // "Pinned by host"
 }
 
 type QueueUpdatedPayload struct {
-	Queue  []QueueItemDTO `json:"queue"`
-	Locked bool           `json:"locked"`
+	Queue     []QueueItemDTO `json:"queue"`
+	Locked    bool           `json:"locked"`
+	SongLimit int            `json:"songLimit"` // max waiting songs per guest; 0 = unlimited
 }
 
 type NowPlayingPayload struct {
@@ -172,6 +187,8 @@ func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
 		Votes:      len(it.Voters),
 		IsAutoplay: it.IsAutoplay,
 		AddedAt:    it.AddedAt,
+		ByHost:     it.ByHost,
+		Pinned:     it.Pinned,
 	}
 	for _, v := range it.Voters {
 		if v == viewerGuestID {

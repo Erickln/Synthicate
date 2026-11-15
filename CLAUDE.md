@@ -54,17 +54,23 @@ What this means for each phase:
 - The Host gets a room code and a **host token** (stored in `localStorage`; only its hash is stored in the DB). Guests see a "Host disconnected" banner while the Host is away.
 - Rooms expire 12 h after creation or last activity. The Host can close a room manually.
 - Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
-- Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. A guest can have at most 3 pending songs they added. **(Changes in Phase 7: the fixed cap is replaced by a host-controlled "songs per person" limit, default unlimited.)**
+- Adding a song that is already queued counts as an upvote. Each guest has one toggleable vote per song. **Song limit (Phase 7):** the host sets "songs per person" (∞ / 1 / 2 / 3 / 5 / 10), **default ∞**. Lowering it never removes songs; it only blocks new adds. The host is exempt.
 - **Sort order:** non-autoplay before autoplay → votes desc → the adder with the fewest songs played so far → oldest `addedAt` → insertion order (`seq`).
+- **Pins (Phase 7):** a song the host drags is **pinned to that slot**. Votes still count but don't move it, and the unpinned songs fill around it.
+  - A pinned slot moves up as songs play (`PinSlot` = "N songs from now").
+  - Collisions push the other pin down one.
+  - Unpin returns the song to vote order.
+  - Autoplay songs can be pinned, and real requests can be pinned below autoplay.
+- **Host picks (Phase 7):** songs the host adds (or promotes from autoplay) carry `byHost` and show a "Host pick" badge. Pinned songs show "Pinned by host".
 - Search drops tracks longer than 10 minutes. The Go layer rate-limits and caches search results.
 - When the queue is empty, the backend asks for radio tracks based on the last played song and queues them as autoplay items (0 votes, not counted toward any cap).
 - Host-only actions: skip, remove song, pause/resume, ban guest, lock/unlock queue, close room.
 - **Decisions made in Phase 3:**
   - The lock blocks **adding** songs only; voting stays open.
-  - The host is exempt from the cap and the lock.
+  - The host is exempt from the song limit and the lock.
   - A ban removes the guest's pending songs and votes, kicks them, and blocks rejoining (it can be evaded by clearing localStorage, which is accepted).
   - A new host tab replaces the old one.
-  - Adding a song that's already queued as autoplay **promotes** it to a real request (the cap applies).
+  - Adding a song that's already queued as autoplay **promotes** it to a real request (the song limit applies).
 
 ## WebSocket contract (final, Phase 3; source: `backend/internal/hub/protocol.go`)
 Endpoint: `GET /ws?room={code}`. The room is checked *before* the upgrade: `400 invalid_room_code` / `404 room_not_found` are plain HTTP JSON errors.
@@ -77,7 +83,8 @@ Envelope (both directions): `{ "type": string, "payload": object, "requestId"?: 
 Song      = { videoId, title, artist, thumbnail, durationSeconds }
 QueueItem = { id, song: Song, addedBy: { publicId, nickname? } | null /* null = autoplay */,
               votes: number, votedByMe: boolean, addedByMe: boolean,
-              isAutoplay: boolean, addedAt: string /* ISO */ }
+              isAutoplay: boolean, addedAt: string /* ISO */,
+              byHost: boolean /* "Host pick" */, pinned: boolean /* "Pinned by host" */ }
 ```
 
 **Guest IDs are secret.** They work as credentials, since they carry a guest's votes and songs. Other clients only ever see `publicId`, the first 12 hex characters of `sha256(roomCode + ":" + guestId)`.
@@ -102,12 +109,15 @@ Client → server:
 | `host_ban_guest` | `{ publicId }` | host | |
 | `host_lock_queue` | `{ locked }` | host | |
 | `host_close_room` | `{}` | host | deletes the room |
+| `host_move_song` | `{ itemId, toIndex }` | host | drag-and-drop: pins the song at `toIndex` (clamped); a colliding pin moves down one |
+| `host_unpin_song` | `{ itemId }` | host | back to vote order |
+| `host_set_song_limit` | `{ limit }` | host | 0 (∞), 1, 2, 3, 5 or 10; anything else → `invalid_message` |
 
 Server → client:
 | type | payload | when |
 |---|---|---|
 | `joined` | `{ role: "host"\|"guest", publicId, code }` | first message after a successful join |
-| `queue_updated` | `{ queue: QueueItem[], locked }` | snapshot, and after every queue change (personalized per client) |
+| `queue_updated` | `{ queue: QueueItem[], locked, songLimit /* 0 = ∞ */ }` | snapshot, and after every queue change (personalized per client) |
 | `now_playing` | `{ item: QueueItem \| null, paused }` | snapshot, and after every play-state change |
 | `host_status` | `{ connected }` | snapshot. A disconnect is only announced after `HOST_GRACE` (3 s), so a refresh doesn't flash the banner |
 | `room_closed` | `{ reason: "closed_by_host" \| "expired" }` | then the server closes the connection with 4004 |
@@ -222,7 +232,8 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
   - **Pending state:** a button stays pending until the next `queue_updated` or the error with its `requestId`, derived without effects.
   - **Layout:** phones get one column, and search results temporarily replace the queue. At ≥1024 px it's two columns (search | queue).
   - **Mobile:** 16 px inputs (no iOS zoom), safe-area padding, tap targets ≥ 44 px.
-- **Host shortcuts:** `S` skip · `P` pause/resume · `L` lock · `H` hide controls (clean stream).
+- **Host queue control (Phase 7):** while controls are visible (`H`), Up next is the full drag-and-drop list (`components/host/SortableQueue.tsx`, `@dnd-kit`), updated optimistically via `lib/queueOrder.ts` until the server echo, with Unpin, remove and ban per row. **Add song** (`A`) opens `AddSongDrawer` (the guest search components, never blocked). The controls bar has a **Songs per person** select. In clean mode the stream shows the read-only top 8 with pin and host icons.
+- **Host shortcuts:** `A` add song · `S` skip · `P` pause/resume · `L` lock · `H` hide controls (clean stream).
 - **Env** (`frontend/.env.example`): `VITE_BACKEND_URL` (dev proxy target), and `VITE_PUBLIC_URL` (base URL for the QR/join link, e.g. the tunnel URL; empty = page origin).
 - **e2e hook:** in dev builds only, `window.__djHost` exposes `seekNearEnd()` and `lastState()` so `frontend/e2e/host.e2e.mjs` can trigger a real ENDED event. Vite strips it from production builds (verified: absent from `dist`).
 - **Phone test (manual):**
@@ -241,7 +252,7 @@ Each service's commands are filled in as that phase lands.
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
-| **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (18 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party. **Guest (25 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, 3-song cap, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
+| **e2e (Host + Guest)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (25 checks):** vote order, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (32 checks)**, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party. Screenshots in `frontend/e2e/artifacts/` | — |
 | **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts the **Cloudflare quick tunnel**, then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 | deploy | — | `docker compose -f deploy/docker-compose.yml config` | `docker compose -f deploy/docker-compose.yml up` |
@@ -256,9 +267,9 @@ Each service's commands are filled in as that phase lands.
 | 4 | Host view (stream canvas, playback loop) | ✅ |
 | 5 | Guest view (join, search, vote) | ✅ |
 | 6 | **Local party mode + CI** (replaces "Compose + CI/CD → Proxmox") | ✅ |
-| 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | next |
+| 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 
-**Status:** Phases 0–6 done. Phase 7 (host queue control) is next.
+**Status:** All planned phases (0–7) are done.
 
 ### Phase 6: Local party mode + CI (done; see "Commands" and `README.md`)
 - **CI** (`.github/workflows/ci.yml`) runs on every push and PR, with three jobs:
@@ -295,7 +306,7 @@ The owner runs the app on their own PC for each party and shares it through a Cl
   - CI is green on the first push.
 - `dev.sh` and `e2e.sh` stay as they are for development.
 
-### Phase 7: Host queue control (planned)
+### Phase 7: Host queue control (done; rules in "Product rules", messages in the WS contract)
 - **Drag-and-drop reorder on the streamed Host screen** (in the controls area; `H` hides it for a clean stream):
   - The host can scroll the full queue, not only the top 8.
   - A dropped song is **pinned to that slot**, and every other song keeps sorting by votes around it.

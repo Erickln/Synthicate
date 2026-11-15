@@ -461,6 +461,8 @@ func TestCapAndLockErrorsEchoRequestID(t *testing.T) {
 	e := newEnv(t)
 	h := e.host()
 	a, b := e.join("ann", ""), e.join("bob", "")
+	h.send(TypeHostSongLimit, SongLimitPayload{Limit: 3}, "")
+	a.expectQueue("limit 3 announced", func(q QueueUpdatedPayload) bool { return q.SongLimit == 3 })
 	for i := 1; i <= 3; i++ {
 		a.send(TypeAddSong, AddSongPayload{Song: song(fmt.Sprintf("a%d", i))}, "")
 	}
@@ -491,7 +493,8 @@ func TestCapAndLockErrorsEchoRequestID(t *testing.T) {
 func TestGuestCannotUseHostCommands(t *testing.T) {
 	e := newEnv(t)
 	g := e.join("ann", "")
-	for _, typ := range []string{TypeHostSkip, TypeHostPopNext, TypeHostCloseRoom, TypeHostLockQueue, TypeSongError, TypeHostBanGuest} {
+	for _, typ := range []string{TypeHostSkip, TypeHostPopNext, TypeHostCloseRoom, TypeHostLockQueue, TypeSongError, TypeHostBanGuest,
+		TypeHostMoveSong, TypeHostUnpinSong, TypeHostSongLimit} {
 		g.send(typ, map[string]any{}, "r-"+typ)
 		if p := g.expectError(CodeNotHost); p.RequestID != "r-"+typ {
 			t.Errorf("%s: requestId %q", typ, p.RequestID)
@@ -805,5 +808,96 @@ func TestSanitizeNickname(t *testing.T) {
 		if got := sanitizeNickname(in); got != want {
 			t.Errorf("sanitizeNickname(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// ---- Phase 7: host queue control ----
+
+func TestHostMoveAndUnpinBroadcast(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	a, b := e.join("ann", ""), e.join("bob", "")
+	a.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	b.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	q := h.expectQueue("s1,s2", hasTitles("Song s1,Song s2"))
+	// bob votes s1 too: s1 has 2 votes, s2 has 1.
+	b.send(TypeToggleVote, ItemPayload{ItemID: q.Queue[0].ID}, "")
+	h.expectQueue("s1 has 2 votes", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 && q.Queue[0].Votes == 2 })
+
+	// Host drags s2 (1 vote) above s1 (2 votes): it's pinned at slot 0 for everyone.
+	h.send(TypeHostMoveSong, MovePayload{ItemID: q.Queue[1].ID, ToIndex: 0}, "")
+	got := a.expectQueue("s2 pinned first", hasTitles("Song s2,Song s1"))
+	if !got.Queue[0].Pinned || got.Queue[1].Pinned {
+		t.Fatalf("pinned flags: %+v", got.Queue)
+	}
+	// More votes for s1 don't move the pin.
+	a.send(TypeToggleVote, ItemPayload{ItemID: got.Queue[1].ID}, "") // ann already voted s1 (adder) -> unvote
+	a.send(TypeToggleVote, ItemPayload{ItemID: got.Queue[1].ID}, "") // vote again
+	a.expectNo(TypeError, 100*time.Millisecond)
+	if q := h.expectQueue("still pinned", func(q QueueUpdatedPayload) bool { return q.Queue[0].Song.Title == "Song s2" }); !q.Queue[0].Pinned {
+		t.Fatal("pin lost")
+	}
+
+	// Unpin: back to vote order.
+	h.send(TypeHostUnpinSong, ItemPayload{ItemID: got.Queue[0].ID}, "")
+	b.expectQueue("vote order restored", func(q QueueUpdatedPayload) bool {
+		return titles(q) == "Song s1,Song s2" && !q.Queue[0].Pinned && !q.Queue[1].Pinned
+	})
+
+	h.send(TypeHostMoveSong, MovePayload{ItemID: "nope", ToIndex: 0}, "m1")
+	if p := h.expectError(room.CodeItemNotFound); p.RequestID != "m1" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+	h.send(TypeHostMoveSong, nil, "")
+	h.expectError(CodeInvalidMessage)
+}
+
+func TestSongLimitDefaultUnlimitedAndLive(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	var q QueueUpdatedPayload
+	g.expectPayload(TypeQueueUpdated, &q)
+	if q.SongLimit != 0 {
+		t.Fatalf("default limit = %d, want 0 (unlimited)", q.SongLimit)
+	}
+	for i := 1; i <= 5; i++ {
+		g.send(TypeAddSong, AddSongPayload{Song: song(fmt.Sprintf("g%d", i))}, "")
+	}
+	g.expectQueue("5 songs, no cap", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 5 })
+
+	h.send(TypeHostSongLimit, SongLimitPayload{Limit: 2}, "")
+	g.expectQueue("limit 2, songs kept", func(q QueueUpdatedPayload) bool { return q.SongLimit == 2 && len(q.Queue) == 5 })
+	g.send(TypeAddSong, AddSongPayload{Song: song("g6")}, "over")
+	if p := g.expectError(room.CodeCapReached); p.RequestID != "over" || !strings.Contains(p.Message, "2") {
+		t.Fatalf("cap error = %+v", p)
+	}
+	h.send(TypeAddSong, AddSongPayload{Song: song("h1")}, "") // host exempt
+	h.expectQueue("host added", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 6 })
+
+	h.send(TypeHostSongLimit, SongLimitPayload{Limit: 4}, "bad")
+	if p := h.expectError(CodeInvalidMessage); p.RequestID != "bad" {
+		t.Errorf("requestId = %q", p.RequestID)
+	}
+	h.send(TypeHostSongLimit, SongLimitPayload{Limit: 0}, "")
+	g.expectQueue("unlimited again", func(q QueueUpdatedPayload) bool { return q.SongLimit == 0 })
+	g.send(TypeAddSong, AddSongPayload{Song: song("g6")}, "")
+	g.expectQueue("g6 added", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 7 })
+	eventually(t, "limit persisted", func() bool { s := e.store.snapshot(testCode); return s != nil && s.SongLimit == 0 && len(s.Queue) == 7 })
+}
+
+func TestHostPickFlagInDTO(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	h.send(TypeAddSong, AddSongPayload{Song: song("pick")}, "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("mine")}, "")
+	q := g.expectQueue("both", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	by := map[string]bool{}
+	for _, it := range q.Queue {
+		by[it.Song.Title] = it.ByHost
+	}
+	if !by["Song pick"] || by["Song mine"] {
+		t.Fatalf("byHost = %v", by)
 	}
 }

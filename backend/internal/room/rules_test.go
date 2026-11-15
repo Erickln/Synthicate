@@ -3,6 +3,7 @@ package room
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,33 +110,60 @@ func TestAddDuplicateCountsAsUpvote(t *testing.T) {
 	wantCode(t, r.AddSong(guest("a"), song("s"), t0, ids), CodeAlreadyVoted)
 }
 
-func TestCapOfThreePendingSongs(t *testing.T) {
+func TestSongLimit(t *testing.T) {
 	r := newRoom()
 	ids := seqIDs()
-	for i := 1; i <= 3; i++ {
+	// Default: unlimited.
+	for i := 1; i <= 6; i++ {
 		mustAdd(t, r, guest("a"), song(fmt.Sprintf("a%d", i)), t0, ids)
 	}
-	wantCode(t, r.AddSong(guest("a"), song("a4"), t0, ids), CodeCapReached)
-
-	// Upvoting someone else's song isn't capped.
-	mustAdd(t, r, guest("b"), song("b1"), t0, ids)
-	mustAdd(t, r, guest("a"), song("b1"), t0, ids)
-
-	// Autoplay items don't count toward the cap.
-	r.AddAutoplay([]Song{song("r1")}, t0, ids, 5)
-	if r.PendingCount("guest-a") != 3 {
+	if r.PendingCount("guest-a") != 6 {
 		t.Fatalf("pending = %d", r.PendingCount("guest-a"))
 	}
 
-	// Once one of a's songs plays, a can add again.
-	for r.NowPlaying == nil || r.NowPlaying.AddedBy == nil || r.NowPlaying.AddedBy.GuestID != "guest-a" {
-		r.Advance(false)
+	// Host sets 2: a has 6 waiting -> nothing removed, but new adds are blocked.
+	if err := r.SetSongLimit(2); err != nil {
+		t.Fatal(err)
 	}
-	mustAdd(t, r, guest("a"), song("a4"), t0, ids)
+	if len(r.Queue) != 6 {
+		t.Fatal("lowering the limit must not remove songs")
+	}
+	err := r.AddSong(guest("a"), song("a7"), t0, ids)
+	wantCode(t, err, CodeCapReached)
+	if !strings.Contains(err.Error(), "2 waiting") {
+		t.Errorf("message should name the limit: %v", err)
+	}
 
-	// Host is exempt.
+	// Another guest gets 2, not 3.
+	mustAdd(t, r, guest("b"), song("b1"), t0, ids)
+	mustAdd(t, r, guest("b"), song("b2"), t0, ids)
+	wantCode(t, r.AddSong(guest("b"), song("b3"), t0, ids), CodeCapReached)
+
+	// Upvoting is never limited; autoplay items don't count; the host is exempt.
+	mustAdd(t, r, guest("b"), song("a1"), t0, ids)
+	r.AddAutoplay([]Song{song("r1")}, t0, ids, 5)
+	if r.PendingCount("guest-b") != 2 {
+		t.Fatalf("pending b = %d", r.PendingCount("guest-b"))
+	}
 	for i := 1; i <= 5; i++ {
 		mustAdd(t, r, hostActor, song(fmt.Sprintf("h%d", i)), t0, ids)
+	}
+
+	// Once one of b's songs plays, b can add again.
+	for r.NowPlaying == nil || r.NowPlaying.AddedBy == nil || r.NowPlaying.AddedBy.GuestID != "guest-b" {
+		r.Advance(false)
+	}
+	mustAdd(t, r, guest("b"), song("b3"), t0, ids)
+
+	// Back to unlimited.
+	if err := r.SetSongLimit(0); err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, r, guest("a"), song("a7"), t0, ids)
+
+	// Only the offered values are accepted.
+	for _, bad := range []int{-1, 4, 11, 100} {
+		wantCode(t, r.SetSongLimit(bad), CodeInvalidLimit)
 	}
 }
 
@@ -179,6 +207,7 @@ func TestAddPromotesAutoplayItem(t *testing.T) {
 	}
 	// Promotion is subject to the cap.
 	r2 := newRoom()
+	r2.SongLimit = 3
 	r2.AddAutoplay([]Song{song("r1")}, t0, ids, 5)
 	for i := 1; i <= 3; i++ {
 		mustAdd(t, r2, guest("a"), song(fmt.Sprintf("a%d", i)), t0, ids)
@@ -400,5 +429,184 @@ func TestSameMillisecondAddsKeepInsertionOrder(t *testing.T) {
 	}
 	if got := titles(r); !eq(got, []string{"Song first", "Song second", "Song third"}) {
 		t.Fatalf("order = %v", got)
+	}
+}
+
+// ---- Phase 7: pins and host picks ----
+
+// queueWith builds a room with songs s1..sN added by distinct guests, then gives song k k-1 extra
+// votes so the vote order is sN, ..., s1 (most votes first) unless pins say otherwise.
+func votedRoom(t *testing.T, n int) (*Room, func() string) {
+	t.Helper()
+	r := newRoom()
+	ids := seqIDs()
+	for i := 1; i <= n; i++ {
+		mustAdd(t, r, guest(fmt.Sprintf("g%d", i)), song(fmt.Sprintf("s%d", i)), t0.Add(time.Duration(i)*time.Second), ids)
+	}
+	for i := 1; i <= n; i++ {
+		for v := 1; v < i; v++ {
+			if _, err := r.ToggleVote(fmt.Sprintf("voter-%d-%d", i, v), r.Queue[r.indexByVideo(song(fmt.Sprintf("s%d", i)).VideoID)].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return r, ids
+}
+
+func idOf(r *Room, name string) string { return r.Queue[r.indexByVideo(song(name).VideoID)].ID }
+
+func TestPinHoldsSlotAgainstVotes(t *testing.T) {
+	r, _ := votedRoom(t, 4) // vote order: s4 s3 s2 s1
+	if got := titles(r); !eq(got, []string{"Song s4", "Song s3", "Song s2", "Song s1"}) {
+		t.Fatalf("precondition: %v", got)
+	}
+	// Host drags the least-voted song to the top.
+	if err := r.MoveItem(idOf(r, "s1"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song s1", "Song s4", "Song s3", "Song s2"}) {
+		t.Fatalf("after move: %v", got)
+	}
+	// Lots of votes for s2 reorder the unpinned songs only.
+	for v := 0; v < 10; v++ {
+		if _, err := r.ToggleVote(fmt.Sprintf("fan-%d", v), idOf(r, "s2")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := titles(r); !eq(got, []string{"Song s1", "Song s2", "Song s4", "Song s3"}) {
+		t.Fatalf("pin must hold slot 0: %v", got)
+	}
+	// Unpin -> back to vote order (s1 has the fewest votes).
+	if err := r.UnpinItem(idOf(r, "s1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); got[len(got)-1] != "Song s1" {
+		t.Fatalf("after unpin: %v", got)
+	}
+	wantCode(t, r.MoveItem("nope", 0), CodeItemNotFound)
+	wantCode(t, r.UnpinItem("nope"), CodeItemNotFound)
+}
+
+func TestPinMiddleSlotAndClamp(t *testing.T) {
+	r, _ := votedRoom(t, 4) // s4 s3 s2 s1
+	if err := r.MoveItem(idOf(r, "s4"), 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song s3", "Song s2", "Song s4", "Song s1"}) {
+		t.Fatalf("pin at 2: %v", got)
+	}
+	if err := r.MoveItem(idOf(r, "s3"), 99); err != nil { // clamped to the last slot
+		t.Fatal(err)
+	}
+	if got := titles(r); got[3] != "Song s3" || got[2] != "Song s4" {
+		t.Fatalf("clamp: %v", got)
+	}
+	if err := r.MoveItem(idOf(r, "s1"), -5); err != nil { // clamped to 0
+		t.Fatal(err)
+	}
+	if got := titles(r); got[0] != "Song s1" {
+		t.Fatalf("clamp to 0: %v", got)
+	}
+}
+
+func TestPinCollisionPushesDown(t *testing.T) {
+	r, _ := votedRoom(t, 5) // s5 s4 s3 s2 s1
+	mustMove := func(name string, to int) {
+		t.Helper()
+		if err := r.MoveItem(idOf(r, name), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustMove("s1", 1)
+	mustMove("s2", 2)
+	mustMove("s3", 1) // takes slot 1: s1 -> 2, s2 -> 3
+	if got := titles(r); !eq(got, []string{"Song s5", "Song s3", "Song s1", "Song s2", "Song s4"}) {
+		t.Fatalf("collision: %v", got)
+	}
+	slots := map[string]int{}
+	for _, it := range r.Queue {
+		if it.Pinned {
+			slots[it.Song.Title] = it.PinSlot
+		}
+	}
+	if slots["Song s3"] != 1 || slots["Song s1"] != 2 || slots["Song s2"] != 3 {
+		t.Fatalf("slots = %v", slots)
+	}
+}
+
+func TestPinSlotsMoveUpWhenSongsPlay(t *testing.T) {
+	r, _ := votedRoom(t, 4)                              // s4 s3 s2 s1
+	if err := r.MoveItem(idOf(r, "s1"), 2); err != nil { // "3rd from now"
+		t.Fatal(err)
+	}
+	r.Advance(false) // s4 plays
+	if got := titles(r); !eq(got, []string{"Song s3", "Song s1", "Song s2"}) {
+		t.Fatalf("after 1 play: %v", got)
+	}
+	r.Advance(false) // s3 plays
+	if got := titles(r); got[0] != "Song s1" {
+		t.Fatalf("pinned song should be next: %v", got)
+	}
+	r.Advance(false) // s1 plays: it leaves the queue unpinned
+	if r.NowPlaying.Song.Title != "Song s1" || r.NowPlaying.Pinned {
+		t.Fatalf("now playing = %+v", r.NowPlaying)
+	}
+}
+
+func TestPinsSurviveRemoveAndBan(t *testing.T) {
+	r, _ := votedRoom(t, 5) // s5 s4 s3 s2 s1
+	if err := r.MoveItem(idOf(r, "s1"), 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(r); got[3] != "Song s1" {
+		t.Fatalf("precondition: %v", got)
+	}
+	if err := r.RemoveItem(idOf(r, "s5")); err != nil {
+		t.Fatal(err)
+	}
+	r.SortQueue()
+	if got := titles(r); got[3] != "Song s1" {
+		t.Fatalf("after remove, pin should keep slot 3: %v", got)
+	}
+	r.Ban(PublicID("ABCD", "guest-g4"))
+	if got := titles(r); got[2] != "Song s1" || len(got) != 3 {
+		// only 3 songs left: the pinned song can't be 4th, so it's last
+		t.Fatalf("after ban: %v", got)
+	}
+}
+
+func TestPinAutoplayAndRealBelowAutoplay(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("real"), t0, ids)
+	r.AddAutoplay([]Song{song("auto1"), song("auto2")}, t0, ids, 5)
+	if err := r.MoveItem(idOf(r, "auto2"), 0); err != nil { // host's choice beats real requests
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song auto2", "Song real", "Song auto1"}) {
+		t.Fatalf("autoplay pin: %v", got)
+	}
+	if err := r.MoveItem(idOf(r, "real"), 2); err != nil { // real request pinned below autoplay
+		t.Fatal(err)
+	}
+	if got := titles(r); !eq(got, []string{"Song auto2", "Song auto1", "Song real"}) {
+		t.Fatalf("real below autoplay: %v", got)
+	}
+}
+
+func TestByHostFlag(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, hostActor, song("h1"), t0, ids)
+	mustAdd(t, r, guest("a"), song("g1"), t0, ids)
+	r.AddAutoplay([]Song{song("auto")}, t0, ids, 5)
+	mustAdd(t, r, hostActor, song("auto"), t0, ids) // host promotes an autoplay song
+	mustAdd(t, r, guest("b"), song("h1"), t0, ids)  // a guest upvote doesn't change authorship
+	by := map[string]bool{}
+	for _, it := range r.Queue {
+		by[it.Song.Title] = it.ByHost
+	}
+	if !by["Song h1"] || by["Song g1"] || !by["Song auto"] {
+		t.Fatalf("ByHost = %v", by)
 	}
 }

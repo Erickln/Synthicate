@@ -5,12 +5,13 @@ import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
 import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
 
-export function SearchBar({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
   return (
     <div className="relative">
       <SearchIcon className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted" />
       <input
         value={value}
+        autoFocus={autoFocus}
         onChange={(e) => onChange(e.target.value)}
         placeholder={t.guest.searchPlaceholder}
         type="search"
@@ -42,13 +43,15 @@ interface ResultsProps {
   nowPlaying: QueueItem | null
   locked: boolean
   pending: number
+  /** Host's per-guest limit; 0 = unlimited. The host's own drawer passes 0. */
+  songLimit: number
   isPending: (key: string) => boolean
   onAdd: (song: Song) => void
   onToggleVote: (item: QueueItem) => void
 }
 
-export function SearchResults({ search, queue, nowPlaying, locked, pending, isPending, onAdd, onToggleVote }: ResultsProps) {
-  const block = addBlockReason(locked, pending)
+export function SearchResults({ search, queue, nowPlaying, locked, pending, songLimit, isPending, onAdd, onToggleVote }: ResultsProps) {
+  const block = addBlockReason(locked, pending, songLimit)
   if (search.status === 'idle') return null
   const message =
     search.status === 'short'
@@ -79,6 +82,7 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, isPe
               </p>
             </div>
             <ResultAction
+              songLimit={songLimit}
               song={song}
               queue={queue}
               nowPlaying={nowPlaying}
@@ -95,6 +99,7 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, isPe
 }
 
 function ResultAction({
+  songLimit,
   song,
   queue,
   nowPlaying,
@@ -103,6 +108,7 @@ function ResultAction({
   onAdd,
   onToggleVote,
 }: {
+  songLimit: number
   song: Song
   queue: QueueItem[]
   nowPlaying: QueueItem | null
@@ -142,7 +148,7 @@ function ResultAction({
   if (block) {
     return (
       <button disabled className={`${base} bg-surface-2 text-muted`} data-testid="result-action" data-state={`blocked-${block}`}>
-        {block === 'locked' ? t.guest.blockedLocked : t.guest.blockedCap}
+        {block === 'locked' ? t.guest.blockedLocked : t.guest.blockedCap(songLimit)}
       </button>
     )
   }

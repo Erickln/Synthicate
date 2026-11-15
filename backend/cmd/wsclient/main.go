@@ -14,6 +14,9 @@
 //	error [code]        (host) report the current song as unplayable (default 150)
 //	pause | resume | lock | unlock | close
 //	ban <publicId>      (host)
+//	move <n> <to>       (host) pin queue item n at position <to> (1-based)
+//	unpin <n>           (host) return item n to vote order
+//	limit <n>           (host) songs per person: 0 (unlimited), 1, 2, 3, 5, 10
 //	{...}               any raw JSON envelope
 package main
 
@@ -194,6 +197,32 @@ func runCommand(line string, send func(string, any), st *state, restBase string)
 		send(hub.TypeHostCloseRoom, struct{}{})
 	case "ban":
 		send(hub.TypeHostBanGuest, hub.BanPayload{PublicID: rest})
+	case "move":
+		f := strings.Fields(rest)
+		if len(f) != 2 {
+			return fmt.Errorf("usage: move <n> <to>")
+		}
+		id, err := st.itemAt(f[0])
+		if err != nil {
+			return err
+		}
+		to, err := strconv.Atoi(f[1])
+		if err != nil || to < 1 {
+			return fmt.Errorf("usage: move <n> <to> (positions start at 1)")
+		}
+		send(hub.TypeHostMoveSong, hub.MovePayload{ItemID: id, ToIndex: to - 1})
+	case "unpin":
+		id, err := st.itemAt(rest)
+		if err != nil {
+			return err
+		}
+		send(hub.TypeHostUnpinSong, hub.ItemPayload{ItemID: id})
+	case "limit":
+		n, err := strconv.Atoi(rest)
+		if err != nil {
+			return fmt.Errorf("usage: limit <0|1|2|3|5|10>")
+		}
+		send(hub.TypeHostSongLimit, hub.SongLimitPayload{Limit: n})
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
@@ -258,6 +287,9 @@ func printMsg(label string, data []byte, st *state, summarize bool) {
 		if p.Locked {
 			lock = " [LOCKED]"
 		}
+		if p.SongLimit > 0 {
+			lock += fmt.Sprintf(" [limit %d/person]", p.SongLimit)
+		}
 		if len(p.Queue) == 0 {
 			out("queue: (empty)%s", lock)
 			return
@@ -313,6 +345,12 @@ func itemLine(it hub.QueueItemDTO) string {
 	}
 	if it.VotedByMe {
 		flags = append(flags, "voted")
+	}
+	if it.Pinned {
+		flags = append(flags, "pinned")
+	}
+	if it.ByHost {
+		flags = append(flags, "host pick")
 	}
 	f := ""
 	if len(flags) > 0 {
