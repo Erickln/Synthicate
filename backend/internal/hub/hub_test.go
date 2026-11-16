@@ -1407,11 +1407,14 @@ func startPlaying(t *testing.T, e *env) (*wsc, string) {
 
 func TestAutoplayPrefersForYou(t *testing.T) {
 	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2")}}
-	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 2 })
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 3 })
 	e.radio.songs = []room.Song{song("r1"), song("r2")}
-	h, _ := startPlaying(t, e)
-	q := h.expectQueue("for-you autoplay", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
-	if titles(q) != "Song f1,Song f2" || !q.Queue[0].IsAutoplay {
+	h := e.host()
+	h.expectQueue("for-you autoplay", func(q QueueUpdatedPayload) bool { return titles(q) == "Song f1,Song f2" })
+	// A real request still comes first; autoplay keeps coming from the account, not song radio.
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	q := h.expectQueue("request first", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 3 })
+	if titles(q) != "Song s1,Song f1,Song f2" || !q.Queue[1].IsAutoplay {
 		t.Fatalf("queue = %s", titles(q))
 	}
 	if len(e.radio.seedList()) != 0 {
@@ -1592,5 +1595,30 @@ func TestHostLikeUnavailableWithoutAccount(t *testing.T) {
 	h.expectPayload(TypeLikeStatus, &ls)
 	if ls.Available {
 		t.Fatalf("no account -> unavailable: %+v", ls)
+	}
+}
+
+func TestForYouFillsAFreshPartyWithoutASeed(t *testing.T) {
+	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2")}}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 2 })
+	h := e.host() // nothing played, nothing requested
+	q := h.expectQueue("for-you on an empty party", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	if titles(q) != "Song f1,Song f2" || !q.Queue[0].IsAutoplay {
+		t.Fatalf("queue = %s", titles(q))
+	}
+	if len(e.radio.seedList()) != 0 {
+		t.Fatal("song radio needs a seed and must not be asked")
+	}
+}
+
+func TestNoAccountStillWaitsForTheFirstSong(t *testing.T) {
+	fy := &fakeForYou{err: codeErr("not_connected")}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy })
+	e.radio.songs = []room.Song{song("r1")}
+	h := e.host()
+	h.expectNo(TypeQueueUpdated+"-never", 300*time.Millisecond)
+	eventually(t, "ForYou asked once", func() bool { return fy.count() == 1 })
+	if len(e.radio.seedList()) != 0 {
+		t.Fatal("no seed: radio must wait for the first song")
 	}
 }

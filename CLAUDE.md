@@ -81,6 +81,7 @@ What this means for each phase:
 - **Autoplay buffer (Phase 8):** radio keeps about `AUTOPLAY_TARGET` (10) songs queued, seeded by the current song, else the last played, else the top request. A seed that yields nothing new isn't retried until the seed changes.
 - **Account-personalized autoplay (Phase 11):** with a YouTube Music account connected (`scripts/connect-ytmusic.sh` saves the gitignored `search-service/.auth/browser.json`; `party.sh` and `dev.sh` mount it and set `YTM_AUTH_FILE`), autoplay fills from **`/foryou`** instead of the current song's radio.
   - `/foryou` draws on the account's "Mixed for you" mixes (My Supermix first), personalized radio from a random liked song, and a few liked songs.
+  - For You needs **no seed song**, so with an account connected a brand-new party fills its queue (and starts playing) as soon as the host opens. Without an account, autoplay still waits for the first song (song radio needs a seed).
   - It falls back to song radio for the current song when For You adds nothing new or errors. On `not_connected` it uses song radio and rechecks after 10 min.
   - `AUTOPLAY_SOURCE=radio` turns it off.
   - The signed-in client also serves `/radio`, `/playlist` and `/mix`, falling back to anonymous if the login fails (so private playlists import too).

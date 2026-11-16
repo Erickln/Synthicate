@@ -79,7 +79,7 @@ type RoomHub struct {
 	refilling     bool
 	refillRetryAt time.Time
 	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
-	// forYouSkip: ForYou added nothing new (or failed) while this seed played: use radio for it.
+	// forYouSkip: ForYou added nothing new (or failed) for this seed (skipKey): use radio for it.
 	forYouSkip string
 	likeFor    string // video whose like state was last sent to the host tab
 
@@ -641,12 +641,13 @@ func (rh *RoomHub) maybeRefill() {
 	}
 	seed := r.RadioSeed()
 	now := rh.h.opts.Now()
-	if seed == "" || now.Before(rh.refillRetryAt) {
+	if now.Before(rh.refillRetryAt) {
 		return
 	}
 	// With a YouTube Music account connected, autoplay follows the account's taste (its mixes and
 	// likes) instead of the current song's radio, so one guest's request doesn't steer the party.
-	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != seed && now.UnixNano() >= rh.h.forYouOffUntil.Load() {
+	// It needs no seed song, so a brand-new party fills its queue (and starts playing) right away.
+	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != skipKey(seed) && now.UnixNano() >= rh.h.forYouOffUntil.Load() {
 		rh.refilling = true
 		ctx := rh.ctx
 		go func() {
@@ -657,7 +658,8 @@ func (rh *RoomHub) maybeRefill() {
 		}()
 		return
 	}
-	if rh.h.radio == nil || seed == rh.exhaustedSeed {
+	// Song radio needs a seed: the current song, the last one played, or the top request.
+	if rh.h.radio == nil || seed == "" || seed == rh.exhaustedSeed {
 		return
 	}
 	rh.refilling = true
@@ -679,7 +681,7 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 			rh.h.forYouOffUntil.Store(now.Add(opts.ForYouRetry).UnixNano())
 		} else {
 			rh.log.Warn("autoplay for-you failed; using song radio", "err", res.err)
-			rh.forYouSkip = res.seed
+			rh.forYouSkip = skipKey(res.seed)
 		}
 		rh.maybeRefill() // fall back to the song's radio right away
 		return
@@ -691,7 +693,7 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 	}
 	added := rh.room.AddAutoplay(res.songs, now, opts.NewID, max(0, opts.AutoplayTarget-len(rh.room.Queue)))
 	if added == 0 && res.forYou {
-		rh.forYouSkip = res.seed // nothing new from the account for now: radio for this song
+		rh.forYouSkip = skipKey(res.seed) // nothing new from the account for now: radio for this song
 		rh.maybeRefill()
 		return
 	}
@@ -1027,3 +1029,7 @@ func errorCode(err error) string {
 	}
 	return ""
 }
+
+// skipKey marks "ForYou gave nothing for this seed"; never equal to the zero value, so a fresh
+// room with no seed yet still asks ForYou once.
+func skipKey(seed string) string { return "seed:" + seed }
