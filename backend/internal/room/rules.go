@@ -564,7 +564,9 @@ func (r *Room) SetModerator(publicID string, on bool) error {
 // or someone requests a song; otherwise it would refill the queue right away.
 func (r *Room) ClearQueue() {
 	r.Queue = []QueueItem{}
-	r.AutoplayHold = true
+	// Hold autoplay only while a song is playing (so the cleared queue doesn't refill instantly);
+	// with nothing playing a hold would just mean silence.
+	r.AutoplayHold = r.NowPlaying != nil
 }
 
 // AddImported appends playlist tracks as requests by `a` (host), in playlist order, up to `max`.

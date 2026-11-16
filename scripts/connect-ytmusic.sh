@@ -61,6 +61,7 @@ y = YTMusic(auth=headers)
 liked = y.get_liked_songs(limit=5).get("tracks") or []
 print(f"signed in: {len(liked)}+ liked songs visible")
 '; then
+  chmod 600 "$AUTH_FILE" # a login: readable by you only
   printf '%s[ytmusic]%s %sconnected.%s Restart the party (./scripts/party.sh): autoplay now follows your account.\n' "$c_pink" "$c_off" "$c_green" "$c_off"
 else
   rm -f "$AUTH_FILE"

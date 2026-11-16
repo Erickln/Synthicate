@@ -651,6 +651,12 @@ func (rh *RoomHub) isCurrent(itemID string) bool {
 // maybeRefill tops the queue up to AutoplayTarget songs with autoplay radio (one fetch at a time).
 func (rh *RoomHub) maybeRefill() {
 	r := rh.room
+	if r.AutoplayHold && r.NowPlaying == nil {
+		// A hold with nothing playing would never end (no next song can start): release it. This
+		// also repairs rooms saved in that state, e.g. after a restart.
+		r.AutoplayHold = false
+		rh.persistNow()
+	}
 	if (rh.h.radio == nil && rh.h.opts.ForYou == nil) || rh.refilling || r.AutoplayHold || len(r.Queue) >= rh.h.opts.AutoplayTarget {
 		return
 	}

@@ -869,3 +869,20 @@ func TestRadioSeedsAndExclude(t *testing.T) {
 		}
 	}
 }
+
+func TestClearQueueHoldsAutoplayOnlyWhilePlaying(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("a"), t0, ids)
+	r.ClearQueue()
+	if r.AutoplayHold {
+		t.Fatal("nothing playing: no hold (it would mean silence)")
+	}
+	mustAdd(t, r, guest("a"), song("b"), t0, ids)
+	mustAdd(t, r, guest("c"), song("c"), t0, ids)
+	r.Advance(false) // b playing
+	r.ClearQueue()
+	if !r.AutoplayHold || len(r.Queue) != 0 {
+		t.Fatalf("playing: hold until the next song (hold=%v queue=%d)", r.AutoplayHold, len(r.Queue))
+	}
+}

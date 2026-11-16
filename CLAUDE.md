@@ -68,7 +68,7 @@ What this means for each phase:
   - The QR code is hidden by default (`Q` / Show QR).
   - **Copy public link** (host only).
   - **Restart song** (host or moderator, `R`). The Host player follows server-commanded timeline changes (moderator pause/resume, restarts) when it's more than 2 s off.
-  - **Clear queue** (host only, with confirmation). It empties the queue, and autoplay holds until the next song starts or someone requests a song.
+  - **Clear queue** (host only, with confirmation). It empties the queue, and autoplay holds until the next song starts or someone requests a song. The hold is only set while a song is playing, and a hold with nothing playing is released by the next refill check (it used to stick forever, saved with the room, so a restarted party never got autoplay).
   - **Accept music videos** (host only). When off, video requests are rejected (`videos_disabled`), radio and import skip videos, and queued videos stay.
   - **Playlist import** (host only): a public YouTube Music playlist, up to 200 tracks, added in playlist order. Auto-generated `RDCLAK…` mixes need sign-in and fail with `import_failed`.
   - **Imports (Phase 10)** start with **0 votes** and are marked `imported` (badge "Playlist"). **Everyone can vote for them, the importer (host) included** (the Phase 10 importer lock was removed after Phase 11 at the owner's request; `cannot_vote_import` and `canVote` no longer exist).

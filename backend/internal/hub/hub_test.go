@@ -1731,3 +1731,21 @@ func TestRadioTriesTheNextSeedWhenOneGivesNothing(t *testing.T) {
 		t.Fatalf("queue = %s (seeds tried: %v)", titles(q), e.radio.seedList())
 	}
 }
+
+func TestStuckAutoplayHoldIsReleasedWhenNothingPlays(t *testing.T) {
+	// A room saved with the hold on and nothing playing (e.g. Clear queue while idle, then a
+	// restart) must still get autoplay as soon as the host opens it.
+	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2")}}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 2 })
+	e.store.mu.Lock()
+	rm := e.store.rooms[testCode]
+	rm.AutoplayHold = true
+	rm.LastPlayedVideoID = song("old").VideoID
+	e.store.mu.Unlock()
+	h := e.host()
+	// The room had played songs before, so the first pick starts playing right away.
+	np := h.expectNowPlaying("autoplay despite the saved hold", func(p NowPlayingPayload) bool { return p.Item != nil })
+	if np.Item.Song.Title != "Song f1" || !np.Item.IsAutoplay {
+		t.Fatalf("now playing = %+v", np.Item)
+	}
+}
