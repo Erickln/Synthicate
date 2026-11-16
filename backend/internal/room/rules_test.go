@@ -808,3 +808,13 @@ func TestAddImported(t *testing.T) {
 		t.Fatalf("imported in order up to the cap: %v", imported)
 	}
 }
+
+func TestValidateArtistID(t *testing.T) {
+	s := song("a")
+	s.ArtistID = "UCabc_DEF-123"
+	if err := ValidateSong(s); err != nil {
+		t.Fatalf("valid artistId rejected: %v", err)
+	}
+	s.ArtistID = "bad id/../x"
+	wantCode(t, ValidateSong(s), CodeInvalidSong)
+}

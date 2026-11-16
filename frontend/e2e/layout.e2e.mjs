@@ -67,6 +67,33 @@ try {
   await host.screenshot({ path: join(OUT, 'layout-host-clean.png') })
   await host.keyboard.press('h')
 
+  // Host, half of a 3440×1440 ultra-wide
+  await host.setViewportSize({ width: 1720, height: 1440 })
+  await sleep(600)
+  const uwHero = await box(host, 'host-hero')
+  const uwQueue = await box(host, 'sortable-queue')
+  const uwControls = await box(host, 'controls-panel')
+  check(rightOf(uwQueue, uwHero) && uwControls && uwControls.y + uwControls.height <= 1440 && (await noHScroll(host)), 'host 1720×1440 (half ultra-wide): split, controls visible, no horizontal scroll', JSON.stringify({ uwHero, uwControls }))
+  await host.screenshot({ path: join(OUT, 'layout-host-1720x1440.png') })
+
+  // Drag the wall between the columns: the left column grows, and the split survives a reload.
+  const handle = await box(host, 'split-handle')
+  const heroBefore = uwHero?.width ?? 0
+  await host.mouse.move(handle.x + handle.width / 2, handle.y + 200)
+  await host.mouse.down()
+  await host.mouse.move(handle.x + handle.width / 2 + 160, handle.y + 200, { steps: 12 })
+  await host.mouse.up()
+  await sleep(300)
+  const heroAfter = (await box(host, 'host-hero'))?.width ?? 0
+  const splitSaved = await host.getAttribute('[data-testid=host-layout]', 'data-split')
+  await host.reload()
+  await host.waitForSelector('[data-testid=host-hero]')
+  await sleep(500)
+  const splitReloaded = await host.getAttribute('[data-testid=host-layout]', 'data-split')
+  check(heroAfter > heroBefore + 100 && splitSaved === splitReloaded, 'dragging the divider resizes the columns and is remembered', `${Math.round(heroBefore)} -> ${Math.round(heroAfter)} px, split ${splitSaved} / ${splitReloaded}`)
+  await host.dblclick('[data-testid=split-handle]') // back to the default
+  await unlockHostSound(host)
+
   // Host, full screen
   await host.setViewportSize({ width: 1920, height: 1080 })
   await sleep(500)

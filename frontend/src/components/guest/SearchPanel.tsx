@@ -5,6 +5,7 @@ import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
 import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
+import { ArtistLink, SongLink } from '../ui/SongLink'
 
 export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
   return (
@@ -80,11 +81,11 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
             )}
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 truncate font-semibold">
-                <span className="truncate">{song.title}</span>
+                <SongLink song={song} className="truncate" />
                 <KindBadge song={song} />
               </p>
               <p className="truncate text-sm text-muted">
-                {song.artist} · {formatDuration(song.durationSeconds)}
+                <ArtistLink song={song} /> · {formatDuration(song.durationSeconds)}
               </p>
             </div>
             <ResultAction

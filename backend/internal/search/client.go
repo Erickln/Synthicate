@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 const MaxQueryLength = 200
@@ -176,6 +176,66 @@ type playlistBody struct {
 	Title string      `json:"title"`
 	Songs []room.Song `json:"songs"`
 	Total int         `json:"total"`
+}
+
+// LikeStatus reports whether the connected YouTube Music account likes videoID.
+// ErrNotConnected without an account. Implements hub.Account.
+func (c *Client) LikeStatus(ctx context.Context, videoID string) (bool, error) {
+	var out struct {
+		Liked bool `json:"liked"`
+	}
+	err := c.callJSON(ctx, http.MethodGet, "/likestatus?"+url.Values{"videoId": {videoID}}.Encode(), nil, &out)
+	return out.Liked, err
+}
+
+// Rate likes (or clears the like of) videoID on the connected account. Implements hub.Account.
+func (c *Client) Rate(ctx context.Context, videoID string, like bool) error {
+	rating := "INDIFFERENT"
+	if like {
+		rating = "LIKE"
+	}
+	body, _ := json.Marshal(map[string]string{"videoId": videoID, "rating": rating})
+	return c.callJSON(ctx, http.MethodPost, "/rate", body, nil)
+}
+
+// callJSON does one JSON request to the search service and decodes the reply into out (if set).
+func (c *Client) callJSON(ctx context.Context, method, path string, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if isTimeout(err) {
+			return ErrTimeout
+		}
+		return ErrUnavailable
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return ErrUnavailable
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		if out != nil && json.Unmarshal(data, out) != nil {
+			return ErrUnavailable
+		}
+		return nil
+	case resp.StatusCode == http.StatusConflict:
+		return ErrNotConnected
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return ErrTimeout
+	default:
+		return ErrUnavailable
+	}
 }
 
 // Playlist reads a public YouTube Music playlist (songs + official videos, same filtering as

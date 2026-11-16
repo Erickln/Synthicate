@@ -1,4 +1,4 @@
-module github.com/Erickln/DemocraJam/backend
+module github.com/Erickln/Synthicate/backend
 
 go 1.26.0
 

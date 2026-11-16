@@ -108,6 +108,10 @@ class FakeYTMusic:
         return PLAYLIST_RESULT
 
     def get_watch_playlist(self, videoId=None, playlistId=None, radio=False, limit=25):
+        if limit == 1 and videoId and not radio:
+            self.calls.append(("like_status", videoId))
+            self._maybe_fail()
+            return {"tracks": [{"videoId": videoId, "likeStatus": "LIKE" if videoId == SEED else "INDIFFERENT"}]}
         if playlistId:
             self.calls.append(("watch_playlist", playlistId, limit))
             self._maybe_fail()
@@ -115,6 +119,11 @@ class FakeYTMusic:
         self.calls.append(("radio", videoId, radio, limit))
         self._maybe_fail()
         return RADIO_RESULT
+
+    def rate_song(self, videoId, rating):
+        self.calls.append(("rate", videoId, rating))
+        self._maybe_fail()
+        return {}
 
     def get_home(self, limit=3):
         self.calls.append(("home", limit))
@@ -167,6 +176,7 @@ def test_search_maps_and_filters(make_client):
             "thumbnail": "l.jpg",
             "durationSeconds": 369,
             "kind": "song",
+            "artistId": "",
         },
         {
             "videoId": "vvvvvvvvvvv",
@@ -175,6 +185,7 @@ def test_search_maps_and_filters(make_client):
             "thumbnail": "v.jpg",
             "durationSeconds": 248,
             "kind": "video",
+            "artistId": "",
         },
     ]
     # Songs and official videos are both searched; user uploads and duplicates are dropped.
@@ -230,6 +241,7 @@ def test_radio_excludes_seed_and_filters(make_client):
         "thumbnail": "r1.jpg",
         "durationSeconds": 240,
         "kind": "song",
+        "artistId": "",
     }
     assert fake.calls == [("radio", SEED, True, 11)]
     assert resp.json()[-1]["kind"] == "video"  # R4 is an official music video
@@ -360,3 +372,36 @@ def test_clean_auth_headers_drops_what_breaks_signed_in_requests():
     assert clean_auth_headers(raw) == {"cookie": "c", "authorization": "a", "x-goog-authuser": "0", "user-agent": "ua"}
     with pytest.raises(ValueError):
         clean_auth_headers(["not", "a", "dict"])
+
+
+# --- artistId, like status / rate ---------------------------------------------------------------
+
+def test_songs_carry_the_first_artist_id(make_client):
+    fake = FakeYTMusic()
+    import app.main as m
+    songs = m.normalize([{"videoId": "aaaaaaaaaaa", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "T", "duration": "3:00",
+                          "artists": [{"name": "A", "id": "UCabc_DEF-123"}, {"name": "B", "id": "UCzzz"}]},
+                         {"videoId": "bbbbbbbbbbb", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "U", "duration": "3:00",
+                          "artists": [{"name": "C", "id": None}]}], max_seconds=600, limit=5)
+    assert songs[0].artist_id == "UCabc_DEF-123" and songs[1].artist_id == ""
+    resp = make_client(fake).get("/search", params={"q": "x"})
+    assert "artistId" in resp.json()[0]
+
+
+def test_like_status_and_rate_need_an_account(make_client):
+    c = make_client(FakeYTMusic())
+    assert_error(c.get("/likestatus", params={"videoId": SEED}), 409, "not_connected")
+    assert_error(c.post("/rate", json={"videoId": SEED, "rating": "LIKE"}), 409, "not_connected")
+
+
+def test_like_status_and_rate(make_client):
+    account = FakeYTMusic()
+    c = make_client(FakeYTMusic(), account=account)
+    assert c.get("/likestatus", params={"videoId": SEED}).json() == {"liked": True}
+    assert c.get("/likestatus", params={"videoId": "r1r1r1r1r1r"}).json() == {"liked": False}
+    resp = c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "LIKE"})
+    assert resp.status_code == 200 and resp.json() == {"liked": True}
+    assert ("rate", "r1r1r1r1r1r", "LIKE") in account.calls
+    assert c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "INDIFFERENT"}).json() == {"liked": False}
+    assert_error(c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "DISLIKE"}), 400, "invalid_rating")
+    assert_error(c.get("/likestatus", params={"videoId": "bad"}), 400, "invalid_video_id")

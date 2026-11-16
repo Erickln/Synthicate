@@ -1,6 +1,6 @@
-# CLAUDE.md — DemocraJam
+# CLAUDE.md — Synthicate
 
-DemocraJam is a collaborative jukebox for parties. A Host creates a room and plays music through YouTube in their browser. Guests join with a 4-character code, search for songs, and vote them up in a real-time queue.
+Synthicate is a collaborative jukebox for parties. A Host creates a room and plays music through YouTube in their browser. Guests join with a 4-character code, search for songs, and vote them up in a real-time queue.
 
 ## How we work
 - One phase at a time (see "Phases" below). Don't start the next phase until the user confirms.
@@ -116,7 +116,8 @@ Endpoint: `GET /ws?room={code}`. The room is checked *before* the upgrade: `400 
 Envelope (both directions): `{ "type": string, "payload": object, "requestId"?: string }`. A client-sent `requestId` is echoed in the `error` it causes. These are mirrored as TypeScript types in `frontend/src/types/ws.ts`.
 
 ```ts
-Song      = { videoId, title, artist, thumbnail, durationSeconds, kind: "song" | "video" }
+Song      = { videoId, title, artist, thumbnail, durationSeconds, kind: "song" | "video",
+              artistId?: string /* first artist's YouTube Music channel ID, for links (Phase 12) */ }
 QueueItem = { id, song: Song, addedBy: { publicId, nickname? } | null /* null = autoplay */,
               votes: number, votedByMe: boolean, addedByMe: boolean,
               isAutoplay: boolean, addedAt: string /* ISO */,
@@ -140,6 +141,7 @@ Client → server:
 | `host_set_moderator` | `{ publicId, moderator }` | host | then `role_updated` to that person, plus `roster_updated` |
 | `host_set_accept_videos` | `{ accept }` | host | reflected in `queue_updated.acceptVideos` |
 | `host_import_playlist` | `{ url }` | host | a playlist link or ID, **or a song link** (`watch?v=`, `youtu.be/`, also inside an `RD…` auto-mix): imports that song's mix (up to 50, the song first). Replies `import_done` or `error import_failed` / `invalid_playlist` |
+| `host_like_song` | `{ videoId, like }` | **the `/host` tab only** (not co-host/moderators) | Phase 12: like / clear the like on the connected YouTube Music account. Replies `like_status` or `error like_failed` |
 | `host_playback` | `{ itemId, state: "playing"\|"paused", positionMs }` | host | the shared timeline. Sent on every state change plus a 5 s heartbeat; rebroadcast only if more than 750 ms off the prediction |
 | `join_room` | `{ guestId, nickname?, hostToken? }` | all | `guestId`: 8–64 chars `[A-Za-z0-9-]`. Nickname is trimmed, control characters removed, max 24 chars. |
 | `add_song` | `{ song: Song }` | all | Song is validated: 11-char id, title and artist ≤ 200 chars, 1–600 s, https thumbnail from ytimg/googleusercontent/ggpht |
@@ -167,6 +169,7 @@ Server → client:
 | `roster_updated` | `{ users: [{ publicId, nickname?, role: "host"\|"cohost"\|"moderator"\|"guest" }] }` | on join, leave, role change and ban. One entry per person (tabs merged), sorted host, co-host, moderators, then by name |
 | `role_updated` | `{ role }` | to every tab of the person whose role changed |
 | `import_done` | `{ title, added, skipped }` | to the host after a playlist import |
+| `like_status` | `{ videoId, liked, available }` | to the `/host` tab: on join, on each new song and after `host_like_song`. `available:false` = no account connected (hide the heart) |
 | `error` | `{ code, message, requestId? }` | |
 
 When the queue changes, `queue_updated` is sent **before** `now_playing`.
@@ -204,6 +207,7 @@ Only the Go backend calls it. Every response is JSON.
 - `GET /playlist?id=&limit=` → `{ title, songs: Song[], total }` for a public playlist (`VL` prefix accepted; up to 500 tracks). Errors: `400 invalid_playlist`, `404 playlist_unavailable` (private, missing, or an auto-generated mix).
 - `GET /radio?videoId=&limit=` → `Song[]`. `get_watch_playlist(radio=True)` with the seed track excluded; `limit` defaults to 10, range 1–50.
 - `GET /mix?videoId=&limit=` (Phase 11) → `{ title: "Mix – <song>", songs, total }`: the song's radio with the song first (limit 1–100, default 50). Errors `400 invalid_video_id`, `404 mix_unavailable`.
+- `GET /likestatus?videoId=` / `POST /rate {videoId, rating: LIKE|INDIFFERENT}` (Phase 12): the connected account's like on a song (`get_watch_playlist(limit=1).likeStatus` / `rate_song`). `409 not_connected` without an account, `400 invalid_rating`.
 - `GET /foryou?limit=` (Phase 11) → `Song[]` picked for the connected account (mixes + liked-song radio + likes, shuffled). `409 not_connected` without an account.
 - `YTM_AUTH_FILE` (env): a `ytmusicapi browser` headers file. When set and valid, a signed-in client is used first for radio, playlist, mix and foryou.
 - Every `Song` has a `videoId`, a known `durationSeconds` of at most 600, and is unique by `videoId`. Thumbnails are upscaled to 544px when the URL is a Google image URL.
@@ -234,7 +238,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 |---|---|
 | `PORT` | `8080` |
 | `MONGO_URI` | **required** (Atlas `mongodb+srv://`; the URI is never logged) |
-| `MONGO_DB` | `democrajam` |
+| `MONGO_DB` | `synthicate` |
 | `SEARCH_SERVICE_URL` | `http://localhost:8001` |
 | `SEARCH_TIMEOUT` | `10s` |
 | `SEARCH_CACHE_TTL` | `2m` |
@@ -302,6 +306,18 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
   - **Layout:** phones get one column, and search results temporarily replace the queue. At ≥1024 px it's two columns (search | queue).
   - **Mobile:** 16 px inputs (no iOS zoom), safe-area padding, tap targets ≥ 44 px.
 - **Host queue control (Phase 7):** while controls are visible (`H`), Up next is the full drag-and-drop list (`components/host/SortableQueue.tsx`, `@dnd-kit`), updated optimistically via `lib/queueOrder.ts` until the server echo, with votes, Unpin, remove and ban per row. **Add song** (`A`) opens `AddSongDrawer` (the guest search components, never blocked). In clean mode the queue is read-only (vote counts, no buttons).
+- **Phase 12 additions:**
+  - **Name: Synthicate** (was DemocraJam). Docker `synthicate-search`, containers `syn-*-{party,dev,e2e}`, DB `synthicate`, volume `synthicate-mongo`, Go module `github.com/Erickln/Synthicate/backend`. Browser keys are `syn.*`; `lib/storage.ts` migrates old `dj.*` values on first read (guests keep identity and prefs).
+  - **Top row:** logo · connection · **party link chip** (`PartyLinkChip`: link, Copy `ctl-copy-url`, and for the host QR `ctl-qr`; these left the controls panel) · GitHub **Open source** button (`t.repoUrl`) · (host) Add song.
+  - **Resizable split** (`components/ui/SplitPane.tsx`, `lib/split.ts`): drag the wall between the columns (arrow keys; double-click resets), 30–75 %, remembered per device (`syn.split.host` / `syn.split.guest`); host from 768 px, guests from 1024 px, stacked below. Host tuned for 1050×900 and **1720×1440** (half of a 3440×1440 ultra-wide).
+  - **Links:** titles → YouTube Music (`watch?v=`), official videos → YouTube; artists → their YouTube Music channel (`artistId`), else a search (`lib/links.ts`, `components/ui/SongLink.tsx`). Hero, queue rows, search results; new tab.
+  - **Tooltips** (`components/ui/Tip.tsx`, portal, never clipped) on Song/Video, Autoplay, Playlist, Host pick, Pinned and role badges (`t.tips`).
+  - **Host Like** (`components/host/LikeButton.tsx`): heart next to the volume, shown only when `like_status.available` for the current song.
+  - **Volume:** SVG −/+ (centered), bigger controls-panel buttons (`min-h-12`, `text-base`); the host panel's 3-column grid.
+  - **Secret animations** (`src/effects/`): **off by default; 10 quick clicks on the logo (within 4 s, `effects/unlock.ts`) toggle them on this device** (`syn.effects`). Not mentioned in the README on purpose.
+    - `EffectsLayer` (full-screen, click-through canvas + DOM ghosts) diffs successive `queue_updated` snapshots (`effects/diff.ts`, max 12 per update): a vote → **fireworks**, a new requested song → **sparkles**, a song gone and not now playing (checked 350 ms later) → **burn** at its last position. Same snapshots on every screen, so everyone sees everyone's actions.
+    - Modular: `EffectSet` (`effects/types.ts`) + `effects/registry.ts`; sets `festival` (default) and `subtle` (also for reduced motion). A ✨ menu (only once unlocked) picks the set and intensity 0.5/1/1.5×. `FxEngine` runs requestAnimationFrame only while particles live.
+  - **First-song tutorial** (`components/guest/FirstSongTip.tsx`): a guest's first visit (`syn.tutorial.addSong` unset), the search box jiggles with an "Add your first song" bubble; ✕ or the first add ends it for good. Not for moderators/co-hosts.
 - **UI redesign (Phase 10), PC first:**
   - **Theme** (`src/index.css`): dark glass. Translucent surface tokens, `glass` / `glass-strong` utilities (backdrop blur), a pink→violet `bg-accent-grad`, and `<Backdrop>` (`components/ui/overlay.tsx`): the current song's art, blurred, behind the whole page. `lib/format.ts` `largeArt()` asks for bigger art.
   - **Shared pieces** (`components/ui/`): `Hero.tsx` (`NowPlayingInfo`, `HeroArt`), `queue.tsx` (`QueueRow`, `VoteButton`, `ItemBadges`), `overlay.tsx` (`BarButton`, `Backdrop`). **Autoplay rows** carry a radio icon and are **dimmed while at 0 votes** (`data-dim`). The **volume control** (`VolumeControl large`, full-width row in the hero) has mute, **− / +** buttons (steps of 5, `lib/volume.ts`), a thick slider and the level number; the slider at 0 mutes.
@@ -312,7 +328,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
     - **Guest:** at ≥1024 px the right column is sticky and screen-tall. On phones everything stacks.
 - **Host shortcuts:** `A` add song · `S` skip · `R` restart · `P` pause/resume · `L` lock · `Q` show/hide QR · `H` clean stream (hides the toolbar, controls and row buttons). Ignored while typing or while the add-song drawer or a dialog is open.
 - **Env** (`frontend/.env.example`): `VITE_BACKEND_URL` (dev proxy target), and `VITE_PUBLIC_URL` (base URL for the QR/join link, e.g. the tunnel URL; empty = page origin).
-- **e2e hook:** in dev builds only, `window.__djHost` exposes `seekNearEnd()` and `lastState()` so `frontend/e2e/host.e2e.mjs` can trigger a real ENDED event. Vite strips it from production builds (verified: absent from `dist`).
+- **e2e hook:** in dev builds only, `window.__synHost` exposes `seekNearEnd()` and `lastState()` so `frontend/e2e/host.e2e.mjs` can trigger a real ENDED event. Vite strips it from production builds (verified: absent from `dist`).
 - **Phone test (manual):**
   - **Same Wi-Fi:** WSL2 needs mirrored networking (`networkingMode=mirrored` in `.wslconfig`) or a `netsh interface portproxy` rule. Then run `VITE_PUBLIC_URL=http://<PC-LAN-IP>:5173 ./scripts/dev.sh` so the QR code points there.
   - **Any network:** run `cloudflared tunnel --url http://localhost:5173` in a second terminal (a temporary public URL, no account). Set `VITE_PUBLIC_URL` to that URL. Vite already allows `*.trycloudflare.com` hosts (`VITE_ALLOWED_HOSTS` adds more).
@@ -325,12 +341,12 @@ Each service's commands are filled in as that phase lands.
 | Service | Build | Test | Run |
 |---|---|---|---|
 | spike | — | manual | `cd spike && python3 -m http.server 8000` → http://localhost:8000/playback.html |
-| search-service | `docker build -t democrajam-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 democrajam-search` |
-| backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
+| search-service | `docker build -t synthicate-search search-service` | `cd search-service && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest` | dev: `.venv/bin/uvicorn app.main:app --reload --port 8001` · docker: `docker run --rm -p 8001:8000 synthicate-search` |
+| backend | `cd backend && go build ./...` · docker: `docker build -t synthicate-backend backend` | `docker run -d --name syn-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
-| **e2e (Host + Guest + Layout)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (52 checks):** the volume slider at 0 mutes, − / + step by 5, the host votes for their own import, a song link imports that song's mix, vote order, **vote-first priority (imports at 0 votes with the host's vote locked, a guest vote lifts an import, an upvoted autoplay song passes 0-vote imports and loses its dim)**, inline controls, people panel, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (54 checks)**, the secret co-host name (full controls, shown as Host, secret never displayed, a near-miss name gets nothing), the slider at 0 mutes a guest player, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party, the moderator's inline controls. **Layout (17 checks):** the Host at 1050×900 (Now Playing + every control on the left without scrolling, the queue over the people list on the right, hiding people grows the queue, no horizontal scroll) and 1920×1080, guests at 1440×900 (two columns, a screen-tall right column, hiding people grows the queue) and 390×844 (stacked), and clean stream. Screenshots in `frontend/e2e/artifacts/` | — |
-| **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data] [--new-tunnel] [--stop-tunnel]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts (or **reuses**) the **Cloudflare quick tunnel**: the tunnel runs in its own session and survives Ctrl-C (pid/URL/port in `.party/tunnel.*`), so the next run keeps the same public link; if that link no longer answers `/api/health` within 15 s, a new tunnel opens and the backend restarts with the new `PUBLIC_URL`. A tunnel that dies mid-party only warns. Then then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything except the tunnel |
+| **e2e (Host + Guest + Layout + Extras)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (52 checks):** the volume slider at 0 mutes, − / + step by 5, the host votes for their own import, a song link imports that song's mix, vote order, **vote-first priority (imports at 0 votes with the host's vote locked, a guest vote lifts an import, an upvoted autoplay song passes 0-vote imports and loses its dim)**, inline controls, people panel, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (54 checks)**, the secret co-host name (full controls, shown as Host, secret never displayed, a near-miss name gets nothing), the slider at 0 mutes a guest player, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party, the moderator's inline controls. **Extras (21 checks):** first-song tutorial (shown, ✕ remembered, ended by the first add), song/artist links, tag tooltips, GitHub + party link chip in the top row, secret animations (off by default, slow clicks ignored, 10 quick clicks on, device-only, vote → fireworks, add → sparkles, remove → burn, style/intensity saved, 10 clicks off). **Layout (19 checks):** also 1720×1440 (half ultra-wide) and dragging the column divider (resizes, remembered after reload); the Host at 1050×900 (Now Playing + every control on the left without scrolling, the queue over the people list on the right, hiding people grows the queue, no horizontal scroll) and 1920×1080, guests at 1440×900 (two columns, a screen-tall right column, hiding people grows the queue) and 390×844 (stacked), and clean stream. Screenshots in `frontend/e2e/artifacts/` | — |
+| **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data] [--new-tunnel] [--stop-tunnel]`. It builds, starts Mongo (persistent volume `synthicate-mongo`) and search on 127.0.0.1, starts (or **reuses**) the **Cloudflare quick tunnel**: the tunnel runs in its own session and survives Ctrl-C (pid/URL/port in `.party/tunnel.*`), so the next run keeps the same public link; if that link no longer answers `/api/health` within 15 s, a new tunnel opens and the backend restarts with the new `PUBLIC_URL`. A tunnel that dies mid-party only warns. Then then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything except the tunnel |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 
 ## Phases
@@ -346,10 +362,11 @@ Each service's commands are filled in as that phase lands.
 | 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 | 8 | **Single room + listen-along**: no codes, auto-start, guests play on their own device in sync, local volume, YouTube Music catalog, 10-song autoplay buffer, QR toggle | ✅ |
 | 9 | **Roles + host tools**: moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, Copy public link | ✅ |
+| 12 | **Synthicate**: rename, ultra-wide host, resizable split, song/artist links, tag tooltips, host Like, party link + GitHub in the top row, secret animations, first-song tutorial | ✅ |
 | 11 | **Mix import + personal autoplay + co-host**: song links import that song's mix; autoplay from the connected YouTube Music account; secret co-host nickname | ✅ |
 | 10 | **Vote-first queue + redesign**: votes → tier → fairness → time; imports at 0 votes; PC-first dark glass UI (now a two-column split: Now Playing + controls | queue + collapsible people) | ✅ |
 
-**Status:** Phases 0–11 done (Phase 11 = song-link mix import, account-personalized autoplay via `connect-ytmusic.sh`, secret co-host nickname).
+**Status:** Phases 0–12 done (Phase 12 = the Synthicate rename, ultra-wide host layout, resizable split, song/artist links, tooltips, host Like, top-row party link + GitHub button, secret animations, first-song tutorial). Earlier: Phase 11 = song-link mix import, account-personalized autoplay via `connect-ytmusic.sh`, secret co-host nickname.
 
 Earlier: Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports, PC-first glass redesign; since then a two-column split with inline controls and a collapsible people list, and the slider at 0 mutes). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
 
@@ -367,7 +384,7 @@ The original Phase 6 plan follows for reference.
 The owner runs the app on their own PC for each party and shares it through a Cloudflare quick tunnel. There's no server deployment.
 - **`./scripts/party.sh`:** one command, Ctrl-C stops everything.
   1. Builds the frontend (production) and backend.
-  2. Starts the search-service container and a **persistent local MongoDB** (Docker volume `democrajam-mongo`, so rooms survive restarts).
+  2. Starts the search-service container and a **persistent local MongoDB** (Docker volume `synthicate-mongo`, so rooms survive restarts).
   3. Starts the backend, which **serves the built SPA as well as `/api` and `/ws` on one port**.
   4. Starts `cloudflared tunnel --url http://localhost:<port>` and reads the random `https://*.trycloudflare.com` URL from its output.
   5. Hands that URL to the backend as the public URL, then opens the Host page.

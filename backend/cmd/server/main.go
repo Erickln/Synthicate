@@ -1,4 +1,4 @@
-// Command server runs the DemocraJam HTTP API.
+// Command server runs the Synthicate HTTP API.
 package main
 
 import (
@@ -14,12 +14,12 @@ import (
 
 	"github.com/joho/godotenv"
 
-	"github.com/Erickln/DemocraJam/backend/internal/api"
-	"github.com/Erickln/DemocraJam/backend/internal/config"
-	"github.com/Erickln/DemocraJam/backend/internal/hub"
-	"github.com/Erickln/DemocraJam/backend/internal/room"
-	"github.com/Erickln/DemocraJam/backend/internal/search"
-	"github.com/Erickln/DemocraJam/backend/internal/store"
+	"github.com/Erickln/Synthicate/backend/internal/api"
+	"github.com/Erickln/Synthicate/backend/internal/config"
+	"github.com/Erickln/Synthicate/backend/internal/hub"
+	"github.com/Erickln/Synthicate/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/search"
+	"github.com/Erickln/Synthicate/backend/internal/store"
 )
 
 func main() {
@@ -75,6 +75,7 @@ func run() error {
 		hubOpts.ForYou = searchClient // used only while a YouTube Music account is connected
 	}
 	hubOpts.CohostNickname = cfg.CohostNickname
+	hubOpts.Account = searchClient
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	logger.Info("autoplay", "source", cfg.AutoplaySource, "cohostName", cfg.CohostNickname != "")

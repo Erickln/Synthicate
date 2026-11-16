@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // Catalog remembers every song the server got from YouTube Music (search and radio results).

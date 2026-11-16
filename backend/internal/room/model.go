@@ -15,6 +15,8 @@ type Song struct {
 	Thumbnail       string `json:"thumbnail" bson:"thumbnail"`
 	DurationSeconds int    `json:"durationSeconds" bson:"durationSeconds"`
 	Kind            string `json:"kind" bson:"kind,omitempty"` // "song" (YT Music audio track) | "video" (official music video)
+	// ArtistID: the first artist's YouTube Music channel ID (for links); empty when unknown.
+	ArtistID string `json:"artistId,omitempty" bson:"artistId,omitempty"`
 }
 
 // Guest identifies who added a song. Guests are anonymous (UUID + optional nickname).

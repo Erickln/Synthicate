@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // Store persists rooms (implemented by room.Repository).
@@ -42,6 +42,13 @@ type ForYou interface {
 	ForYou(ctx context.Context, limit int) ([]room.Song, error)
 }
 
+// Account reads and sets "like" on the host's connected YouTube Music account (search.Client).
+// Errors with code "not_connected" when no account is connected.
+type Account interface {
+	LikeStatus(ctx context.Context, videoID string) (liked bool, err error)
+	Rate(ctx context.Context, videoID string, like bool) error
+}
+
 // MixLimit caps how many tracks a song-link (mix) import requests.
 const MixLimit = 50
 
@@ -66,6 +73,7 @@ type Options struct {
 	AutoplayTarget int           // keep about this many songs queued: autoplay radio tops the queue up to it
 	Catalog        Catalog       // if set, add_song only accepts songs the server got from YouTube Music
 	Importer       Importer      // reads public YouTube Music playlists for host imports
+	Account        Account       // if set, the host tab can like songs on the connected account
 	ForYou         ForYou        // if set, autoplay prefers the connected account's picks over song radio
 	ForYouRetry    time.Duration // after "not_connected", wait this long before asking ForYou again
 	CohostNickname string        // joining with this nickname grants full host powers ("" = off)

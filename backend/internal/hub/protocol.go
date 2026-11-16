@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // Client -> server message types.
@@ -34,6 +34,7 @@ const (
 	TypeHostSetMod     = "host_set_moderator"
 	TypeHostVideos     = "host_set_accept_videos"
 	TypeHostImport     = "host_import_playlist"
+	TypeHostLike       = "host_like_song" // like/unlike on the host's connected YouTube Music account
 )
 
 // Who may send each privileged message. Moderators get everything except these host-only ones.
@@ -43,7 +44,7 @@ var hostOnlyTypes = map[string]bool{
 
 // Sent by the host's player itself (it is the party's master timeline): only the /host
 // connection, never a co-host.
-var playerTypes = map[string]bool{TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true}
+var playerTypes = map[string]bool{TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true, TypeHostLike: true}
 
 var moderatorTypes = map[string]bool{
 	TypeHostSkip: true, TypeHostPause: true, TypeHostResume: true, TypeHostRestart: true, TypeHostRemoveSong: true,
@@ -61,6 +62,7 @@ const (
 	TypeRoster       = "roster_updated"
 	TypeRoleUpdated  = "role_updated"
 	TypeImportDone   = "import_done"
+	TypeLikeStatus   = "like_status" // to the /host tab: like state of the current song on its account
 )
 
 // Roles.
@@ -87,6 +89,7 @@ const (
 	CodeNotAllowed       = "not_allowed" // moderators can't do host-only actions
 	CodeInvalidPlaylist  = "invalid_playlist"
 	CodeImportFailed     = "import_failed"
+	CodeLikeFailed       = "like_failed"
 	CodeSongUnplayable   = "song_unplayable"
 	CodeRateLimited      = "rate_limited"
 	CodeInternal         = "internal_error"
@@ -192,6 +195,18 @@ type RosterPayload struct {
 
 type RolePayload struct {
 	Role string `json:"role"`
+}
+
+type LikePayload struct {
+	VideoID string `json:"videoId"`
+	Like    bool   `json:"like"`
+}
+
+// LikeStatusPayload: Available is false when no YouTube Music account is connected (hide the button).
+type LikeStatusPayload struct {
+	VideoID   string `json:"videoId"`
+	Liked     bool   `json:"liked"`
+	Available bool   `json:"available"`
 }
 
 type ImportDonePayload struct {

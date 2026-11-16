@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // Handler serves GET /ws?room=CODE. The room is validated before upgrading so the client gets

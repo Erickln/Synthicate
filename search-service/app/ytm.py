@@ -45,6 +45,20 @@ def pick_thumbnail(thumbs: Any) -> str:
     return upscale_thumbnail(max(candidates, key=lambda t: t.get("width") or 0)["url"])
 
 
+ARTIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def first_artist_id(artists: Any) -> str:
+    """The first artist's YouTube Music channel ID (for links), or "" when unknown."""
+    if not isinstance(artists, list):
+        return ""
+    for a in artists:
+        aid = a.get("id") if isinstance(a, dict) else None
+        if isinstance(aid, str) and ARTIST_ID_RE.match(aid):
+            return aid
+    return ""
+
+
 def join_artists(artists: Any) -> str:
     if not isinstance(artists, list):
         return ""
@@ -88,6 +102,7 @@ def to_song(raw: Any, default_kind: str | None = None) -> Song | None:
         thumbnail=pick_thumbnail(raw.get("thumbnails") or raw.get("thumbnail")),
         duration_seconds=duration,
         kind=kind,
+        artist_id=first_artist_id(raw.get("artists")),
     )
 
 

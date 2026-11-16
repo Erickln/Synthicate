@@ -16,7 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // ---------- fakes ----------
@@ -1524,5 +1524,73 @@ func TestCohostDisabledWhenUnset(t *testing.T) {
 	_ = json.Unmarshal(c.joinedRaw, &jp)
 	if jp.Role != RoleGuest {
 		t.Fatalf("role = %q without COHOST_NICKNAME", jp.Role)
+	}
+}
+
+// --- Phase 12: host like on the connected account ------------------------------------------------
+
+type fakeAccount struct {
+	mu        sync.Mutex
+	liked     map[string]bool
+	connected bool
+	rates     []string
+}
+
+func (f *fakeAccount) LikeStatus(_ context.Context, vid string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.connected {
+		return false, codeErr("not_connected")
+	}
+	return f.liked[vid], nil
+}
+
+func (f *fakeAccount) Rate(_ context.Context, vid string, like bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.connected {
+		return codeErr("not_connected")
+	}
+	f.liked[vid] = like
+	f.rates = append(f.rates, fmt.Sprintf("%s=%v", vid, like))
+	return nil
+}
+
+func TestHostLike(t *testing.T) {
+	acct := &fakeAccount{connected: true, liked: map[string]bool{song("s1").VideoID: true}}
+	e := newEnv(t, func(o *Options) { o.Account = acct; o.CohostNickname = "secret" })
+	h, _ := startPlaying(t, e)
+	var ls LikeStatusPayload
+	h.expectPayload(TypeLikeStatus, &ls)
+	if !ls.Available || !ls.Liked || ls.VideoID != song("s1").VideoID {
+		t.Fatalf("status on new song = %+v", ls)
+	}
+	h.send(TypeHostLike, LikePayload{VideoID: song("s1").VideoID, Like: false}, "")
+	h.expectPayload(TypeLikeStatus, &ls)
+	if ls.Liked || !ls.Available {
+		t.Fatalf("after unlike = %+v", ls)
+	}
+	// Only the /host tab: not a co-host, moderator or guest.
+	g := e.join("guest", "")
+	co := e.join("secret", "")
+	for _, c := range []*wsc{g, co} {
+		c.send(TypeHostLike, LikePayload{VideoID: song("s1").VideoID, Like: true}, "")
+		c.expectError(CodeNotHost)
+	}
+	acct.mu.Lock()
+	rates := strings.Join(acct.rates, ",")
+	acct.mu.Unlock()
+	if rates != song("s1").VideoID+"=false" {
+		t.Fatalf("rates = %s", rates)
+	}
+}
+
+func TestHostLikeUnavailableWithoutAccount(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Account = &fakeAccount{liked: map[string]bool{}} })
+	h, _ := startPlaying(t, e)
+	var ls LikeStatusPayload
+	h.expectPayload(TypeLikeStatus, &ls)
+	if ls.Available {
+		t.Fatalf("no account -> unavailable: %+v", ls)
 	}
 }

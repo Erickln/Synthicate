@@ -2,7 +2,8 @@
 import type { EndReason, ErrorCode } from '../types/ws'
 
 export const en = {
-  appName: 'DemocraJam',
+  appName: 'Synthicate',
+  repoUrl: 'https://github.com/Erickln/Synthicate',
   tagline: 'The crowd decides the beat, one vote at a time.',
 
   landing: {
@@ -86,6 +87,44 @@ export const en = {
     confirmBanBody: 'Their queued songs and votes are removed and they can’t rejoin this room.',
     confirm: 'Confirm',
     cancel: 'Cancel',
+  },
+
+  effects: {
+    on: 'Animations on. Click the logo 10 times again to turn them off.',
+    off: 'Animations off',
+    title: 'Animations',
+    set: 'Style',
+    intensity: 'Intensity',
+    turnOff: 'Turn animations off',
+    openSource: 'Open source',
+  },
+
+  tutorial: {
+    title: 'Add your first song',
+    body: 'Search for any song here and tap Add. The crowd votes on what plays next.',
+    dismiss: 'Don’t show this again',
+  },
+
+  like: {
+    like: 'Like on YouTube Music',
+    unlike: 'Remove like on YouTube Music',
+  },
+
+  split: {
+    handle: 'Drag to resize the columns (double-click to reset)',
+  },
+
+  tips: {
+    song: 'Song: the official audio track from YouTube Music.',
+    video: 'Video: the official music video (plays from YouTube).',
+    autoplay: 'Autoplay: added automatically to keep the music going, from the host’s YouTube Music mixes (or radio for the current song). Dimmed until someone votes for it; any vote counts like a request.',
+    playlist: 'Playlist: imported from a playlist or a song’s mix. Starts at 0 votes, so requests come first until someone votes it up.',
+    hostPick: 'Host pick: added by the host or co-host.',
+    pinned: 'Pinned by host: the host dragged it to this slot. It stays here no matter the votes and moves up as songs play.',
+    host: 'Host: runs the party from the main screen.',
+    cohost: 'Co-host: has the same controls as the host.',
+    mod: 'Moderator: can skip, pause, reorder, remove and ban.',
+    github: 'Synthicate is open source. View it on GitHub.',
   },
 
   queue: {
@@ -243,6 +282,7 @@ export const en = {
     videos_disabled: 'The host turned off music videos. Pick the song version.',
     invalid_playlist: 'That doesn’t look like a YouTube Music playlist or song link.',
     import_failed: 'Couldn’t import that playlist.',
+    like_failed: 'Couldn’t update the like on YouTube Music.',
     queue_locked: 'The host locked the queue.',
     cap_reached: 'You reached the host’s song limit. Wait until one of yours plays.',
     already_playing: 'That song is playing right now.',

@@ -1,6 +1,6 @@
-# DemocraJam
+# Synthicate
 
-DemocraJam is a collaborative music jukebox where democracy meets music. Create a room, invite your friends, and let everyone search, vote, and influence what plays next. The crowd decides the beat, one vote at a time.
+Synthicate is a collaborative music jukebox where democracy meets music. Create a room, invite your friends, and let everyone search, vote, and influence what plays next. The crowd decides the beat, one vote at a time.
 
 The host runs the party from their PC (ideal with YouTube Premium: no ads) and can stream that tab to Discord. Friends open one link (or scan the QR code), search YouTube Music, add songs and vote from their phone or computer, and by default **hear the music on their own device**, in sync with the host. The queue reorders live by votes, and autoplay keeps about 10 songs lined up.
 
@@ -15,7 +15,7 @@ The host runs the party from their PC (ideal with YouTube Premium: no ads) and c
 This builds the app, starts everything, opens a temporary public link through a Cloudflare quick tunnel, and opens the Host page in your browser:
 
 ```
-  🎉 DemocraJam party is running
+  🎉 Synthicate party is running
 
   Host (open on this PC, signed in to YouTube Premium):  http://localhost:8090
   Friends join at:  https://<random-words>.trycloudflare.com
@@ -28,11 +28,14 @@ This builds the app, starts everything, opens a temporary public link through a 
 
 Notes:
 - **The public link stays the same between parties.** Ctrl-C stops the party but keeps the Cloudflare tunnel running, so the next `./scripts/party.sh` reuses it. You get a new link only after restarting the PC/WSL, if Cloudflare drops it (a new one opens by itself), or with `--new-tunnel`. `./scripts/party.sh --stop-tunnel` closes it. The QR code on the Host screen always shows the current link.
-- Rooms are saved between runs (Docker volume `democrajam-mongo`). `./scripts/party.sh --reset-data` wipes them.
+- Rooms are saved between runs (Docker volume `synthicate-mongo`). `./scripts/party.sh --reset-data` wipes them.
 - `--no-tunnel` runs local-only. `--no-open` doesn't open the browser. Ports can be changed with `PARTY_PORT`, `PARTY_MONGO_PORT` and `PARTY_SEARCH_PORT`.
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
 - The screen is split in two, made for a half-width browser window. **Left:** Now Playing and your controls (skip, pause, restart, lock, clear queue, QR code, copy link, end party, songs per person, music videos on/off, playlist import). **Right:** the queue, with the people list under it. **Hide** the people list to give the queue more room.
 - Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` clean stream (hides the toolbar, controls and buttons).
+- **Resize the columns:** drag the thin wall between the left and right sides (double-click it to reset). Each device remembers its own split.
+- **Like songs (host):** with your YouTube Music account connected, a heart next to the volume likes the current song on your account.
+- Song titles and artists link to YouTube Music (official videos to YouTube), and hovering a tag (Song, Autoplay, Playlist…) explains it.
 - **Queue order:** most votes first. On a tie, requests and imports come before autoplay picks, then whoever has had fewer songs played, then the oldest. Autoplay picks look dimmed until someone votes for one, and an upvoted pick can pass unvoted requests. Songs the host drags stay pinned to their slot.
 - **Moderators:** in the people list, click **Make moderator** next to a friend. They get moderator controls under Now Playing to skip, pause, restart, lock and set songs per person, plus reorder, remove and ban from the queue. They can't end the party, clear the queue, change the video setting, import playlists or promote others.
 - **Playlist import:** in the controls, paste a playlist link, **or a song link** (`music.youtube.com/watch?v=…`) to import that song's mix (up to 50 songs). A playlist adds up to 200 tracks. Imported songs start with **0 votes**, so friends' requests stay ahead until someone (you too) votes an import up. Auto-generated playlists (`RDCLAK…`) only import with your account connected (see below).
@@ -73,4 +76,14 @@ COHOST_NICKNAME=your-secret-name
 ```
 
 Anyone who joins with that nickname gets **full host controls** on their own device: skip, pause, restart, lock, clear queue, music videos, import, promote moderators and end the party. Others see them as **Host** (Co-host badge), never the secret name. Anyone who learns the name gets control, so keep it private.
+
+## Upgrading from DemocraJam
+The project is now called **Synthicate**. After updating, the old Docker pieces aren't used anymore and can be removed:
+
+```bash
+docker volume rm democrajam-mongo     # old saved rooms (rooms are short-lived anyway)
+docker rmi democrajam-search          # old search-service image
+```
+
+If you renamed the GitHub repository to `Synthicate`: `git remote set-url origin https://github.com/Erickln/Synthicate.git`
 

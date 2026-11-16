@@ -14,8 +14,8 @@ SEARCH_PORT="${SEARCH_PORT:-8001}"
 BACKEND_PORT="${BACKEND_PORT:-8080}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 MONGO_PORT="${MONGO_PORT:-27019}"
-SEARCH_CTR="${SEARCH_CTR:-dj-search-dev}"
-MONGO_CTR="${MONGO_CTR:-dj-mongo-dev}"
+SEARCH_CTR="${SEARCH_CTR:-syn-search-dev}"
+MONGO_CTR="${MONGO_CTR:-syn-mongo-dev}"
 PIDS=()
 
 log() { printf '\033[1;35m[dev]\033[0m %s\n' "$*"; }
@@ -38,7 +38,7 @@ wait_for() { # url, name
 # 1. Search service
 # Always build: instant when cached, and never runs a stale image after search-service changes.
 log "building search-service image…"
-docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
+docker build -q -t synthicate-search "$ROOT/search-service" >/dev/null
 docker rm -f "$SEARCH_CTR" >/dev/null 2>&1 || true
 SEARCH_ARGS=()
 # Use the connected YouTube Music account, if any (DJ_NO_YTM_AUTH=1 skips it, as e2e does).
@@ -46,7 +46,7 @@ if [[ -f "$ROOT/search-service/.auth/browser.json" && -z "${DJ_NO_YTM_AUTH:-}" ]
   SEARCH_ARGS=(--user "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT/search-service/.auth:/auth:ro" -e YTM_AUTH_FILE=/auth/browser.json)
   log "YouTube Music account connected"
 fi
-docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" democrajam-search >/dev/null
+docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" synthicate-search >/dev/null
 log "search service on :$SEARCH_PORT"
 
 # 2. MongoDB (optional local container)
@@ -55,7 +55,7 @@ BACKEND_ENV=(SEARCH_SERVICE_URL="http://localhost:$SEARCH_PORT" PORT="$BACKEND_P
 if [[ "${DJ_LOCAL_MONGO:-}" == 1 ]]; then
   docker rm -f "$MONGO_CTR" >/dev/null 2>&1 || true
   docker run -d --rm --name "$MONGO_CTR" -p "$MONGO_PORT:27017" mongo:8 >/dev/null
-  BACKEND_ENV+=(MONGO_URI="mongodb://localhost:$MONGO_PORT" MONGO_DB=democrajam_dev)
+  BACKEND_ENV+=(MONGO_URI="mongodb://localhost:$MONGO_PORT" MONGO_DB=synthicate_dev)
   log "local MongoDB on :$MONGO_PORT (data is thrown away)"
 elif [[ ! -f "$ROOT/backend/.env" && -z "${MONGO_URI:-}" ]]; then
   log "no backend/.env and no MONGO_URI: create backend/.env (see backend/.env.example) or use DJ_LOCAL_MONGO=1"

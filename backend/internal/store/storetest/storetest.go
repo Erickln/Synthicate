@@ -14,7 +14,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
-	"github.com/Erickln/DemocraJam/backend/internal/store"
+	"github.com/Erickln/Synthicate/backend/internal/store"
 )
 
 // DB returns a uniquely named database that is dropped when the test finishes.
@@ -30,7 +30,7 @@ func DB(t *testing.T) *mongo.Database {
 	if err != nil {
 		t.Fatalf("connect test mongo: %v", err)
 	}
-	db := client.Database(fmt.Sprintf("democrajam_test_%d_%d", time.Now().UnixNano(), rand.IntN(1e6)))
+	db := client.Database(fmt.Sprintf("synthicate_test_%d_%d", time.Now().UnixNano(), rand.IntN(1e6)))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

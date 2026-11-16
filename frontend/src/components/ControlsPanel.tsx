@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { t } from '../i18n/en'
 import { SONG_LIMITS } from '../types/ws'
-import { CloseIcon, CopyIcon, ListIcon, LockIcon, PauseIcon, PlayIcon, QrIcon, RestartIcon, SkipIcon, SlidersIcon, UnlockIcon } from './icons'
+import { CloseIcon, ListIcon, LockIcon, PauseIcon, PlayIcon, RestartIcon, SkipIcon, SlidersIcon, UnlockIcon } from './icons'
 
 /** Controls everyone with power over the party shares (host and moderators). */
 export interface CommonControlProps {
@@ -20,13 +20,9 @@ export interface CommonControlProps {
 /** Host-only controls; moderators never get these (the server rejects them too). */
 export interface HostControlProps {
   acceptVideos: boolean
-  /** The QR card only exists on the host PC's screen: omit these for the co-host. */
-  showQr?: boolean
   onClearQueue: () => void
   onAcceptVideos: (accept: boolean) => void
   onImport: (url: string) => boolean
-  onToggleQr?: () => void
-  onCopyUrl: () => void
   onEnd: () => void
 }
 
@@ -49,13 +45,13 @@ export function ControlsPanel({
   const noSong = c.disabled || !c.hasSong
 
   return (
-    <section className="glass flex flex-col gap-3 rounded-3xl p-4" data-testid="controls-panel" data-role={host ? 'host' : 'moderator'}>
+    <section className="glass flex flex-col gap-2.5 rounded-3xl p-3" data-testid="controls-panel" data-role={host ? 'host' : 'moderator'}>
       <h2 className={showTitle ? 'flex items-center gap-2 px-1 text-xs font-bold uppercase tracking-[0.25em] text-muted' : 'sr-only'}>
         <SlidersIcon className="h-4 w-4 text-accent-2" />
         {title ?? (host ? t.admin.title : t.admin.modTitle)}
       </h2>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-2 ${host ? 'sm:grid-cols-3' : 'sm:grid-cols-4'}`}>
         <Btn testid={id('skip')} disabled={noSong} onClick={c.onSkip}>
           <SkipIcon className="h-4 w-4" /> {t.host.controls.skip}
         </Btn>
@@ -75,14 +71,6 @@ export function ControlsPanel({
             <Btn testid="ctl-clear" disabled={c.disabled} onClick={host.onClearQueue} danger>
               <CloseIcon className="h-4 w-4" /> {t.admin.clearShort}
             </Btn>
-            {host.onToggleQr && (
-              <Btn testid="ctl-qr" onClick={host.onToggleQr} active={host.showQr}>
-                <QrIcon className="h-4 w-4" /> {host.showQr ? t.host.hideQr : t.host.showQr}
-              </Btn>
-            )}
-            <Btn testid="ctl-copy-url" onClick={host.onCopyUrl}>
-              <CopyIcon className="h-4 w-4" /> {t.admin.copyShort}
-            </Btn>
             <Btn testid="ctl-end" disabled={c.disabled} onClick={host.onEnd} danger>
               <CloseIcon className="h-4 w-4" /> {t.host.controls.endParty}
             </Btn>
@@ -91,7 +79,7 @@ export function ControlsPanel({
       </div>
 
       <div className="grid gap-2 sm:grid-cols-2">
-        <label className="flex min-h-10 items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-sm font-semibold">
+        <label className="flex min-h-11 items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-base font-semibold">
           {t.host.controls.songLimit}
           <select
             value={c.songLimit}
@@ -108,7 +96,7 @@ export function ControlsPanel({
           </select>
         </label>
         {host && (
-          <label className="flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-sm font-semibold">
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-base font-semibold">
             {t.host.controls.acceptVideos}
             <input
               type="checkbox"
@@ -129,13 +117,13 @@ export function ControlsPanel({
             onChange={(e) => setPlaylistUrl(e.target.value)}
             placeholder={t.host.importPlaceholder}
             aria-label={t.host.importTitle}
-            className="min-h-10 min-w-0 flex-1 rounded-2xl bg-surface-2 px-3 text-sm outline-none placeholder:text-muted focus:ring-2 focus:ring-accent"
+            className="min-h-11 min-w-0 flex-1 rounded-2xl bg-surface-2 px-3 text-base outline-none placeholder:text-muted focus:ring-2 focus:ring-accent"
             data-testid="import-url"
           />
           <button
             type="submit"
             disabled={c.disabled}
-            className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-2xl bg-accent-grad px-4 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-40"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-2xl bg-accent-grad px-5 text-base font-semibold text-white hover:brightness-110 disabled:opacity-40"
             data-testid="import-submit"
           >
             <ListIcon className="h-4 w-4" /> {t.host.importButton}
@@ -166,7 +154,7 @@ function Btn({
       onClick={onClick}
       disabled={disabled}
       aria-pressed={active || undefined}
-      className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-2xl px-2.5 text-sm font-semibold whitespace-nowrap transition disabled:opacity-40 ${
+      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl px-3 text-base font-semibold whitespace-nowrap transition disabled:opacity-40 [&_svg]:h-5 [&_svg]:w-5 ${
         danger ? 'bg-accent/15 text-accent-2 hover:bg-accent/25' : active ? 'bg-white/15 text-ink ring-1 ring-white/20' : 'bg-surface-2 text-ink hover:bg-white/12'
       }`}
       data-testid={testid}

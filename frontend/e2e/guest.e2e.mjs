@@ -16,6 +16,8 @@ const errors = []
 const sentFrames = [] // every WebSocket frame guests send (volume must never be among them)
 const newPage = async (opts, { watchWs = false } = {}) => {
   const ctx = await browser.newContext(opts)
+  // The first-song tutorial is covered by extras.e2e.mjs; here its bubble would only get in the way.
+  await ctx.addInitScript(() => localStorage.setItem('syn.tutorial.addSong', 'done'))
   const page = await ctx.newPage()
   trackConsole(page, errors)
   if (watchWs) page.on('websocket', (ws) => ws.on('framesent', (f) => sentFrames.push(String(f.payload))))
@@ -32,8 +34,8 @@ const itemIn = async (page, title) => (await queueOf(page)).find((i) => i.title 
 const hostNow = (host) => host.locator('[data-testid=now-title]').textContent({ timeout: 500 }).catch(() => null)
 const guestNow = (page) => page.locator('[data-testid=guest-now-title]').textContent({ timeout: 500 }).catch(() => null)
 const listenStatus = (page) => page.getAttribute('[data-testid=listen-player]', 'data-status').catch(() => null)
-const guestTime = (page) => page.evaluate(() => window.__djGuest?.currentTime() ?? -1)
-const hostTime = (host) => host.evaluate(() => window.__djHost?.currentTime() ?? -1)
+const guestTime = (page) => page.evaluate(() => window.__synGuest?.currentTime() ?? -1)
+const hostTime = (host) => host.evaluate(() => window.__synHost?.currentTime() ?? -1)
 
 async function joinAs(page, nick) {
   await page.goto(`${BASE}/`)
@@ -129,12 +131,12 @@ try {
 
   // 5. Local volume: only this device, never sent over the WebSocket. The slider at 0 really mutes.
   await ann.locator('[data-testid=volume-slider]').fill('0')
-  const zeroMuted = await waitFor(async () => (await ann.evaluate(() => window.__djGuest?.muted())) === true, 5000)
+  const zeroMuted = await waitFor(async () => (await ann.evaluate(() => window.__synGuest?.muted())) === true, 5000)
   check(zeroMuted && (await listenStatus(ann)) === 'playing', 'volume slider at 0 mutes the guest player (still playing in sync)')
   await ann.locator('[data-testid=volume-slider]').fill('25')
-  check(await waitFor(async () => (await ann.evaluate(() => window.__djGuest?.muted())) === false, 5000), 'raising the slider from 0 unmutes')
-  const annVol = await waitFor(async () => { const v = await ann.evaluate(() => window.__djGuest?.volume()); return v === 25 ? v : null }, 5000)
-  const bobVol = await bob.evaluate(() => window.__djGuest?.volume())
+  check(await waitFor(async () => (await ann.evaluate(() => window.__synGuest?.muted())) === false, 5000), 'raising the slider from 0 unmutes')
+  const annVol = await waitFor(async () => { const v = await ann.evaluate(() => window.__synGuest?.volume()); return v === 25 ? v : null }, 5000)
+  const bobVol = await bob.evaluate(() => window.__synGuest?.volume())
   // Inspect message types and payload keys (not free text such as song titles).
   const keysOf = (v) => (v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [k, ...keysOf(x)]) : [])
   const leaked = sentFrames.find((f) => {
@@ -149,20 +151,20 @@ try {
 
   // 6. A guest's playback failure is silent and local: everyone else keeps going
   const hostSongBefore = await hostNow(host)
-  await ann.evaluate(() => window.__djGuest?.simulateError())
+  await ann.evaluate(() => window.__synGuest?.simulateError())
   await sleep(3000)
   const statusLine = await ann.textContent('[data-testid=listen-status]').catch(() => '')
   const toasts = await ann.locator('[aria-live=polite] button').count()
-  const othersFine = (await hostNow(host)) === hostSongBefore && (await host.evaluate(() => window.__djHost?.lastState())) === 1 && (await listenStatus(bob)) === 'playing'
+  const othersFine = (await hostNow(host)) === hostSongBefore && (await host.evaluate(() => window.__synHost?.lastState())) === 1 && (await listenStatus(bob)) === 'playing'
   check(/can.t play/i.test(statusLine) && toasts === 0 && othersFine, 'guest playback failure: quiet status line only, host and other guests unaffected', statusLine)
 
   // 7. Song change: guests follow the host to the next song (and the failed guest recovers)
   check(await waitFor(async () => (await host.locator('[data-testid=queue-item]').count()) >= 9, 25000), 'autoplay keeps ~10 songs queued')
   // Real browsers: YouTube's player remembers its own volume/mute and re-applies it when a new
   // video loads. Simulate that on both phones (ann chose 25, bob never touched his: 100).
-  await ann.evaluate(() => window.__djGuest?.setRawVolume(100, true))
-  await bob.evaluate(() => window.__djGuest?.setRawVolume(60, true))
-  await host.evaluate(() => window.__djHost?.seekNearEnd(3))
+  await ann.evaluate(() => window.__synGuest?.setRawVolume(100, true))
+  await bob.evaluate(() => window.__synGuest?.setRawVolume(60, true))
+  await host.evaluate(() => window.__synHost?.seekNearEnd(3))
   const nextTitle = await waitFor(async () => { const t = await hostNow(host); return t && t !== hostSongBefore ? t : null }, 25000)
   const followed = await waitFor(async () => (await guestNow(ann)) === nextTitle && (await guestNow(bob)) === nextTitle, 10000)
   const recovered = await ensureListening(ann)
@@ -170,8 +172,8 @@ try {
   check(followed && recovered && dN < 2.5, 'guests follow the host to the next song in sync; failed guest recovers', `${nextTitle} · ${dN.toFixed(2)}s`)
   const volAfter = await waitFor(async () => {
     const [av, am, bv, bm] = await Promise.all([
-      ann.evaluate(() => window.__djGuest?.volume()), ann.evaluate(() => window.__djGuest?.muted()),
-      bob.evaluate(() => window.__djGuest?.volume()), bob.evaluate(() => window.__djGuest?.muted()),
+      ann.evaluate(() => window.__synGuest?.volume()), ann.evaluate(() => window.__synGuest?.muted()),
+      bob.evaluate(() => window.__synGuest?.volume()), bob.evaluate(() => window.__synGuest?.muted()),
     ])
     return av === 25 && !am && bv === 100 && !bm ? `ann=${av} bob=${bv}` : null
   }, 8000)
@@ -192,7 +194,7 @@ try {
   await ann.waitForSelector('[data-testid=guest-page]')
   await ensureListening(ann)
   const sliderAfter = await ann.inputValue('[data-testid=volume-slider]')
-  const playerVolAfter = await waitFor(async () => { const v = await ann.evaluate(() => window.__djGuest?.volume()); return v === 25 ? v : null }, 8000)
+  const playerVolAfter = await waitFor(async () => { const v = await ann.evaluate(() => window.__synGuest?.volume()); return v === 25 ? v : null }, 8000)
   check(sliderAfter === '25' && playerVolAfter === 25, 'page refresh keeps the volume (slider and player)', `slider=${sliderAfter} player=${playerVolAfter}`)
 
   // 8. Opt-out: "Do not listen on this device" removes the player (and is remembered)
@@ -212,14 +214,14 @@ try {
   await annRow.locator('[data-testid=set-mod]').click()
   check(await waitFor(async () => (await ann.locator('[data-testid=controls-panel]').count()) === 1, 5000), 'promoted guest gets the moderator controls')
   check((await ann.getAttribute('[data-testid=controls-panel]', 'data-role')) === 'moderator', 'moderator controls sit under Now Playing')
-  const hostOnlyControls = ['ctl-end', 'ctl-clear', 'ctl-qr', 'ctl-copy-url', 'ctl-accept-videos', 'import-url', 'set-mod']
+  const hostOnlyControls = ['ctl-end', 'ctl-clear', 'ctl-qr', 'ctl-accept-videos', 'import-url', 'set-mod'] // (Copy link is in everyone's top row)
   const leakedControls = []
   for (const id of hostOnlyControls) if ((await ann.locator(`[data-testid=${id}]`).count()) > 0) leakedControls.push(id)
-  check(leakedControls.length === 0, 'moderator has no host-only controls (end, clear, QR, copy link, videos, import, promote)', leakedControls.join(','))
+  check(leakedControls.length === 0, 'moderator has no host-only controls (end, clear, QR, videos, import, promote)', leakedControls.join(','))
   await ann.click('[data-testid=mod-pause]')
-  check(await waitFor(async () => (await host.evaluate(() => window.__djHost?.lastState())) === 2 && (await listenStatus(ann)) === 'paused', 8000), 'moderator pause: host player and guest players pause')
+  check(await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 2 && (await listenStatus(ann)) === 'paused', 8000), 'moderator pause: host player and guest players pause')
   await ann.click('[data-testid=mod-pause]')
-  check(await waitFor(async () => (await host.evaluate(() => window.__djHost?.lastState())) === 1, 8000), 'moderator resume: playback continues')
+  check(await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 1, 8000), 'moderator resume: playback continues')
   await waitFor(async () => (await hostTime(host)) > 6, 15000)
   await ann.click('[data-testid=mod-restart]')
   const restarted = await waitFor(async () => { const t = await hostTime(host); return t >= 0 && t < 4 }, 8000)

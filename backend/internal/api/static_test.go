@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 func newStaticRouter(t *testing.T) http.Handler {

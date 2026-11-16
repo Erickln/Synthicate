@@ -50,7 +50,7 @@ func Load() (Config, error) {
 	c := Config{
 		Port:             str("PORT", "8080"),
 		MongoURI:         os.Getenv("MONGO_URI"),
-		MongoDB:          str("MONGO_DB", "democrajam"),
+		MongoDB:          str("MONGO_DB", "synthicate"),
 		SearchServiceURL: strings.TrimRight(str("SEARCH_SERVICE_URL", "http://localhost:8001"), "/"),
 		SearchTimeout:    dur("SEARCH_TIMEOUT", 10*time.Second, &errs),
 		SearchCacheTTL:   dur("SEARCH_CACHE_TTL", 2*time.Minute, &errs),

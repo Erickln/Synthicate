@@ -1,4 +1,4 @@
-"""DemocraJam search service: YouTube Music search and radio as clean JSON.
+"""Synthicate search service: YouTube Music search and radio as clean JSON.
 
 Internal only: called by the Go backend, never by browsers.
 """
@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from ytmusicapi import YTMusic
 
 from app.config import Settings, get_settings
-from app.models import ErrorBody, HealthBody, PlaylistBody, Song
+from app.models import ErrorBody, HealthBody, LikeStatusBody, PlaylistBody, RateBody, Song
 from app.ytm import normalize
 
 logger = logging.getLogger("search-service")
@@ -98,7 +98,7 @@ def load_account(settings: Settings) -> YTMusic | None:
         return None
 
 
-app = FastAPI(title="DemocraJam search service", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Synthicate search service", version="1.0.0", lifespan=lifespan)
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorBody},
@@ -396,3 +396,42 @@ async def for_you(
     pool.extend(random.sample(liked, min(len(liked), max(1, n // 4))) if liked else [])
     random.shuffle(pool)
     return normalize(pool, max_seconds=settings.max_duration_seconds, limit=n)
+
+
+# --- Host "like" on the connected account ----------------------------------------------------
+
+
+def require_account(auth: YTMusic | None) -> YTMusic:
+    if auth is None:
+        raise ApiError(409, "not_connected", "no YouTube Music account is connected")
+    return auth
+
+
+@app.get("/likestatus", response_model=LikeStatusBody, responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
+async def like_status(
+    auth: YTMAuthDep,
+    settings: SettingsDep,
+    video_id: Annotated[str, Query(alias="videoId")] = "",
+) -> LikeStatusBody:
+    """Whether the connected account likes this song (YouTube Music's own like)."""
+    account = require_account(auth)
+    vid = video_id.strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ApiError(400, "invalid_video_id", "query parameter 'videoId' must be an 11-character YouTube ID")
+    raw = await call_upstream(lambda: account.get_watch_playlist(videoId=vid, limit=1), settings, "like status")
+    tracks = raw.get("tracks") or [] if isinstance(raw, dict) else []
+    track = next((t for t in tracks if isinstance(t, dict) and t.get("videoId") == vid), None)
+    return LikeStatusBody(liked=bool(track and track.get("likeStatus") == "LIKE"))
+
+
+@app.post("/rate", response_model=LikeStatusBody, responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
+async def rate(auth: YTMAuthDep, settings: SettingsDep, body: RateBody) -> LikeStatusBody:
+    """Like (LIKE) or clear the like (INDIFFERENT) of a song on the connected account."""
+    account = require_account(auth)
+    vid = body.video_id.strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ApiError(400, "invalid_video_id", "videoId must be an 11-character YouTube ID")
+    if body.rating not in ("LIKE", "INDIFFERENT"):
+        raise ApiError(400, "invalid_rating", "rating must be LIKE or INDIFFERENT")
+    await call_upstream(lambda: account.rate_song(vid, body.rating), settings, "rate song")
+    return LikeStatusBody(liked=body.rating == "LIKE")

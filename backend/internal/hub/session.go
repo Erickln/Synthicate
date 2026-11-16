@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // SessionStore is what single-room mode needs from persistence (implemented by room.Repository).

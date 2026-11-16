@@ -3,6 +3,7 @@ import { t } from '../i18n/en'
 import { getPeopleCollapsed, setPeopleCollapsed } from '../lib/prefs'
 import type { RosterUser } from '../types/ws'
 import { UsersIcon } from './icons'
+import { Tip } from './ui/Tip'
 
 /**
  * Active users, at the bottom of the right column under the queue. Hide/Show collapses it to its
@@ -51,9 +52,9 @@ export function PeoplePanel({
                 {u.nickname || t.guest.aGuest}
                 {u.publicId === myPublicId && <span className="ml-1 text-xs text-muted">({t.host.you})</span>}
               </span>
-              {u.role === 'host' && <RoleBadge tone="accent">{t.host.roleHost}</RoleBadge>}
-              {u.role === 'cohost' && <RoleBadge tone="accent">{t.host.roleCohost}</RoleBadge>}
-              {u.role === 'moderator' && <RoleBadge tone="warn">{t.host.roleMod}</RoleBadge>}
+              {u.role === 'host' && <RoleBadge tone="accent" tip={t.tips.host}>{t.host.roleHost}</RoleBadge>}
+              {u.role === 'cohost' && <RoleBadge tone="accent" tip={t.tips.cohost}>{t.host.roleCohost}</RoleBadge>}
+              {u.role === 'moderator' && <RoleBadge tone="warn" tip={t.tips.mod}>{t.host.roleMod}</RoleBadge>}
               {canManage && u.role !== 'host' && u.role !== 'cohost' && u.publicId !== myPublicId && onSetModerator && (
                 <button
                   onClick={() => onSetModerator(u, u.role !== 'moderator')}
@@ -76,7 +77,11 @@ function Avatar({ name, role }: { name: string; role: RosterUser['role'] }) {
   return <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold uppercase ${tone}`}>{name.trim().charAt(0) || '?'}</span>
 }
 
-function RoleBadge({ tone, children }: { tone: 'accent' | 'warn'; children: React.ReactNode }) {
+function RoleBadge({ tone, tip, children }: { tone: 'accent' | 'warn'; tip: string; children: React.ReactNode }) {
   const cls = tone === 'accent' ? 'bg-accent/20 text-accent-2' : 'bg-warn/20 text-warn'
-  return <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${cls}`}>{children}</span>
+  return (
+    <Tip text={tip}>
+      <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${cls}`}>{children}</span>
+    </Tip>
+  )
 }

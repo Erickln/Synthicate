@@ -1,4 +1,4 @@
-// Command wsclient is a dev/test client for the DemocraJam WebSocket protocol.
+// Command wsclient is a dev/test client for the Synthicate WebSocket protocol.
 //
 //	go run ./cmd/wsclient -nick ann                           # guest (joins the active party)
 //	go run ./cmd/wsclient -room ABCD -nick ann                # guest of a specific room
@@ -42,8 +42,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/Erickln/DemocraJam/backend/internal/hub"
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/hub"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 type state struct {

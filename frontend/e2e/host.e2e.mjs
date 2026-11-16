@@ -18,7 +18,7 @@ trackConsole(page, consoleErrors)
 const rows = page.locator('[data-testid=queue-item]')
 const titles = () => page.$$eval('[data-testid=queue-item]', (els) => els.map((e) => `${e.dataset.title} (${e.dataset.votes})`))
 const nowTitle = () => page.locator('[data-testid=now-title]').textContent({ timeout: 500 }).catch(() => null)
-const hostTime = () => page.evaluate(() => window.__djHost?.currentTime() ?? -1)
+const hostTime = () => page.evaluate(() => window.__synHost?.currentTime() ?? -1)
 const shot = (name) => page.screenshot({ path: join(OUT, name) })
 const admin = () => openAdmin(page)
 const adminClick = (testid) => adminClickOn(page, testid)
@@ -46,16 +46,16 @@ try {
   const banner = await waitFor(async () => (await page.locator('[data-testid=sound-banner]').count()) > 0, 4000)
   await unlockHostSound(page)
   check(await waitFor(async () => (await page.locator('[data-testid=sound-banner]').count()) === 0, 3000), 'sound banner (if shown) clears with one click', banner ? 'banner was shown' : 'sound allowed directly')
-  check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.lastState())) === 1, 15000), 'player reports PLAYING')
+  check(await waitFor(async () => (await page.evaluate(() => window.__synHost?.lastState())) === 1, 15000), 'player reports PLAYING')
   await shot('1-host-playing.png')
 
   // 2a. Volume slider at 0 mutes the host player (and isn't mistaken for blocked sound)
   await page.locator('[data-testid=volume-slider]').fill('0')
-  const hostZero = await waitFor(async () => (await page.evaluate(() => window.__djHost?.muted())) === true, 5000)
+  const hostZero = await waitFor(async () => (await page.evaluate(() => window.__synHost?.muted())) === true, 5000)
   await sleep(4000) // longer than the sound check after a load
   check(hostZero && (await page.locator('[data-testid=sound-banner]').count()) === 0, 'host volume slider at 0 mutes (no "click for sound" banner)')
   await page.locator('[data-testid=volume-slider]').fill('100')
-  check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.muted())) === false, 5000), 'host slider back up unmutes')
+  check(await waitFor(async () => (await page.evaluate(() => window.__synHost?.muted())) === false, 5000), 'host slider back up unmutes')
   // − / + buttons move the volume in steps of 5 and show the level number.
   await page.click('[data-testid=volume-down]')
   await page.click('[data-testid=volume-down]')
@@ -89,7 +89,7 @@ try {
   check(ordered, 'real requests outrank autoplay, ordered by votes', JSON.stringify((ordered ?? (await titles())).slice(0, 2)))
 
   // 5. Natural end of song (real ENDED event) -> next song by votes
-  const duration = await page.evaluate(() => window.__djHost?.seekNearEnd(3))
+  const duration = await page.evaluate(() => window.__synHost?.seekNearEnd(3))
   const second = await waitFor(async () => { const t = await nowTitle(); return t?.startsWith('Feel Good Inc') ? t : null }, 25000)
   check(second && bob.has(/now playing: Feel Good Inc/), 'song end (ENDED) advances to the next song', `seeked to ${Math.round(duration) - 3}s`)
 
@@ -150,9 +150,9 @@ try {
   await annRow.locator('[data-testid=set-mod]').click()
   check(await waitFor(async () => ann.has(/ROLE moderator/), 5000) && (await waitFor(async () => (await annRow.getAttribute('data-role')) === 'moderator', 3000)), 'host makes a guest moderator from the people list')
   ann.say('pause')
-  check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.lastState())) === 2, 8000), 'moderator pause: the host player follows')
+  check(await waitFor(async () => (await page.evaluate(() => window.__synHost?.lastState())) === 2, 8000), 'moderator pause: the host player follows')
   ann.say('resume')
-  check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.lastState())) === 1, 8000), 'moderator resume: the host player follows')
+  check(await waitFor(async () => (await page.evaluate(() => window.__synHost?.lastState())) === 1, 8000), 'moderator resume: the host player follows')
   await waitFor(async () => (await hostTime()) > 6, 15000)
   ann.say('restart')
   check(await waitFor(async () => { const t = await hostTime(); return t >= 0 && t < 4 }, 8000), 'moderator restart: the song starts over on the host')
@@ -196,7 +196,7 @@ try {
   const before = { title: await nowTitle(), t: await hostTime() }
   await page.reload()
   await page.waitForSelector('[data-testid=host-page]')
-  await waitFor(async () => (await page.evaluate(() => window.__djHost?.lastState())) === 1 || (await page.locator('[data-testid=sound-banner]').count()) > 0, 10000)
+  await waitFor(async () => (await page.evaluate(() => window.__synHost?.lastState())) === 1 || (await page.locator('[data-testid=sound-banner]').count()) > 0, 10000)
   await unlockHostSound(page)
   const resumedAt = await waitFor(async () => { const t = await hostTime(); return t > 0 ? t : null }, 10000)
   check((await activeCode()) === code && (await nowTitle()) === before.title, 'refresh keeps the same party and song', before.title ?? '')

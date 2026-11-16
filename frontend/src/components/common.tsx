@@ -108,11 +108,11 @@ export function ConfirmDialog({
   )
 }
 
-/** The DemocraJam wordmark. */
+/** The Synthicate wordmark. */
 export function Brand({ className = 'text-xl' }: { className?: string }) {
   return (
     <span className={`shrink-0 font-black tracking-tight ${className}`}>
-      Democra<span className="bg-accent-grad bg-clip-text text-transparent">Jam</span>
+      Synthi<span className="bg-accent-grad bg-clip-text text-transparent">cate</span>
     </span>
   )
 }

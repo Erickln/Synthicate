@@ -4,6 +4,8 @@ import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
 import { ListIcon, PinIcon, RadioIcon, StarIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
+import { ArtistLink, SongLink } from './SongLink'
+import { Tip } from './Tip'
 
 /** Pinned / Host pick / Playlist badges (queue rows and the hero). */
 export function ItemBadges({ item }: { item: QueueItem }) {
@@ -11,19 +13,19 @@ export function ItemBadges({ item }: { item: QueueItem }) {
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {item.pinned && (
-        <Chip className="bg-warn/15 text-warn" testid="badge-pinned">
+        <Chip className="bg-warn/15 text-warn" testid="badge-pinned" tip={t.tips.pinned}>
           <PinIcon className="h-3 w-3" />
           {t.guest.pinnedByHost}
         </Chip>
       )}
       {item.imported ? (
-        <Chip className="bg-accent-3/20 text-violet-300" testid="badge-playlist">
+        <Chip className="bg-accent-3/20 text-violet-300" testid="badge-playlist" tip={t.tips.playlist}>
           <ListIcon className="h-3 w-3" />
           {t.queue.playlist}
         </Chip>
       ) : (
         item.byHost && (
-          <Chip className="bg-accent/15 text-accent-2" testid="badge-host-pick">
+          <Chip className="bg-accent/15 text-accent-2" testid="badge-host-pick" tip={t.tips.hostPick}>
             <StarIcon className="h-3 w-3" />
             {t.guest.hostPick}
           </Chip>
@@ -33,11 +35,13 @@ export function ItemBadges({ item }: { item: QueueItem }) {
   )
 }
 
-function Chip({ className, testid, children }: { className: string; testid: string; children: ReactNode }) {
+function Chip({ className, testid, tip, children }: { className: string; testid: string; tip: string; children: ReactNode }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${className}`} data-testid={testid}>
-      {children}
-    </span>
+    <Tip text={tip}>
+      <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${className}`} data-testid={testid}>
+        {children}
+      </span>
+    </Tip>
   )
 }
 
@@ -45,10 +49,12 @@ function Chip({ className, testid, children }: { className: string; testid: stri
 export function AddedByLabel({ item }: { item: QueueItem }) {
   if (item.isAutoplay)
     return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted" data-testid="badge-autoplay">
-        <RadioIcon className="h-3 w-3" />
-        {t.guest.autoplay}
-      </span>
+      <Tip text={t.tips.autoplay}>
+        <span className="inline-flex items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted" data-testid="badge-autoplay">
+          <RadioIcon className="h-3 w-3" />
+          {t.guest.autoplay}
+        </span>
+      </Tip>
     )
   if (item.addedByMe) return <span className="font-medium text-accent-2">{t.guest.you}</span>
   return <>{displayName(item.addedBy?.nickname, t.guest.aGuest)}</>
@@ -134,6 +140,7 @@ export function QueueRow({
       data-by-host={item.byHost}
       data-imported={item.imported}
       data-dim={dim}
+      data-item-id={item.id}
     >
       {leading}
       <span className="w-5 shrink-0 text-right text-sm font-semibold tabular-nums text-muted">{index + 1}</span>
@@ -151,11 +158,11 @@ export function QueueRow({
       </div>
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2 font-semibold">
-          <span className="truncate">{item.song.title}</span>
+          <SongLink song={item.song} className="truncate" />
           <KindBadge song={item.song} />
         </p>
         <p className="flex min-w-0 items-center gap-1.5 truncate text-sm text-muted">
-          <span className="truncate">{item.song.artist}</span>
+          <ArtistLink song={item.song} className="truncate" />
           <span aria-hidden>·</span>
           <AddedByLabel item={item} />
         </p>

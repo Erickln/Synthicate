@@ -8,8 +8,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
-	"github.com/Erickln/DemocraJam/backend/internal/search"
+	"github.com/Erickln/Synthicate/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/search"
 )
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {

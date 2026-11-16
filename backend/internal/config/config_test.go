@@ -18,7 +18,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != "8080" || c.MongoDB != "democrajam" || c.SearchServiceURL != "http://localhost:8001" ||
+	if c.Port != "8080" || c.MongoDB != "synthicate" || c.SearchServiceURL != "http://localhost:8001" ||
 		c.SearchTimeout != 10*time.Second || c.SearchCacheTTL != 2*time.Minute || c.SearchCacheMax != 500 ||
 		c.RoomTTL != 12*time.Hour || c.LogLevel != slog.LevelInfo ||
 		c.AllowedOrigins != nil || c.HostGrace != 3*time.Second || c.RoomIdleUnload != 2*time.Minute ||

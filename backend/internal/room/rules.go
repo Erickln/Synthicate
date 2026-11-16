@@ -77,9 +77,13 @@ func ValidateSong(s Song) error {
 		return ruleErr(CodeInvalidSong, "invalid thumbnail")
 	case s.Kind != "" && s.Kind != KindSong && s.Kind != KindVideo:
 		return ruleErr(CodeInvalidSong, "invalid kind")
+	case s.ArtistID != "" && !artistIDRe.MatchString(s.ArtistID):
+		return ruleErr(CodeInvalidSong, "invalid artistId")
 	}
 	return nil
 }
+
+var artistIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func validThumbnail(raw string) bool {
 	if raw == "" {

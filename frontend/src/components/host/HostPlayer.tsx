@@ -181,8 +181,8 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
   // Dev-only hook for the automated e2e test (scripts/e2e.sh). Stripped from production builds.
   useEffect(() => {
     if (!import.meta.env.DEV || !player) return
-    const w = window as unknown as { __djHost?: unknown }
-    w.__djHost = {
+    const w = window as unknown as { __synHost?: unknown }
+    w.__synHost = {
       seekNearEnd(secondsLeft = 3): number {
         const duration = Number(player.raw.getDuration?.() ?? 0)
         if (duration > secondsLeft) player.raw.seekTo?.(duration - secondsLeft, true)
@@ -193,7 +193,7 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
       muted: () => player.isMuted(),
     }
     return () => {
-      delete w.__djHost
+      delete w.__synHost
     }
   }, [player])
 

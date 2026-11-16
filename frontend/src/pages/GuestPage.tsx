@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ControlsPanel } from '../components/ControlsPanel'
+import { FirstSongTip } from '../components/guest/FirstSongTip'
+import { SplitPane } from '../components/ui/SplitPane'
+import { EffectsLayer } from '../effects/EffectsLayer'
 import { ConfirmDialog, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { Banners, GuestHeader, NicknamePrompt } from '../components/guest/GuestChrome'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
@@ -125,16 +128,6 @@ function GuestRoom({
     // Moderators can't ban staff; the co-host can ban moderators (the server enforces it too).
     protectedIds: protectedIds(roster, powers),
   }
-  const copyUrl = async () => {
-    const url = `${window.location.origin}/`
-    const store = useRoomStore.getState()
-    try {
-      await navigator.clipboard.writeText(url)
-      store.pushToast(t.host.copied, 'info')
-    } catch {
-      store.pushToast(t.host.copyFailed + url, 'info')
-    }
-  }
   const toggleListening = () => {
     setListening((on) => {
       setListenPref(!on)
@@ -150,7 +143,15 @@ function GuestRoom({
       <Backdrop art={nowPlaying?.song.thumbnail} />
       <GuestHeader status={status} nickname={nickname} onRename={() => setRenaming(true)} />
 
-      <main className="mx-auto grid max-w-7xl gap-5 p-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-start lg:gap-6 lg:p-6" data-testid="guest-layout">
+      <SplitPane
+        storageKey="syn.split.guest"
+        defaultPct={53}
+        minWidth={1024}
+        alignStart
+        className="mx-auto max-w-7xl p-4 lg:p-6"
+        stackedClassName="flex flex-col gap-5"
+        testid="guest-layout"
+        left={
         <div className="flex min-w-0 flex-col gap-4">
           <Banners hostAway={synced && online && !hostConnected} locked={locked} />
 
@@ -198,7 +199,6 @@ function GuestRoom({
                       onClearQueue: () => setDialog('clear'),
                       onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
                       onImport: (url) => !!send('host_import_playlist', { url }),
-                      onCopyUrl: copyUrl,
                       onEnd: () => setDialog('end'),
                     }
                   : undefined
@@ -207,7 +207,9 @@ function GuestRoom({
           )}
 
           <div className="sticky top-[4.5rem] z-10 -mx-4 px-4 py-1 lg:static lg:mx-0 lg:p-0">
-            <SearchBar value={query} onChange={setQuery} />
+            <FirstSongTip active={synced && online && powers === 'none' && !searching} added={mine > 0}>
+              <SearchBar value={query} onChange={setQuery} />
+            </FirstSongTip>
           </div>
           <p className={`px-1 text-sm ${atLimit ? 'text-warn' : 'text-muted'}`} data-testid="pending-count" data-count={mine} data-limit={songLimit}>
             {atLimit && !locked ? t.guest.capReached(songLimit) : t.guest.yourSongs(mine, songLimit)}
@@ -225,9 +227,10 @@ function GuestRoom({
             onToggleVote={toggleVote}
           />
         </div>
-
-        {/* Right column: the queue grows to fill the screen height; the people list sits under it
-            and can be collapsed (the queue then takes the space). Stacked on phones. */}
+        }
+        right={
+        /* Right column: the queue grows to fill the screen height; the people list sits under it
+            and can be collapsed (the queue then takes the space). Stacked on phones. */
         <div
           className={`min-w-0 flex-col gap-4 lg:sticky lg:top-[5.25rem] lg:flex lg:h-[calc(100dvh-6.75rem)] ${searching ? 'hidden' : 'flex'}`}
           data-testid="guest-right"
@@ -240,7 +243,9 @@ function GuestRoom({
             onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
           />
         </div>
-      </main>
+        }
+      />
+      <EffectsLayer />
 
       {dialog === 'clear' && (
         <ConfirmDialog

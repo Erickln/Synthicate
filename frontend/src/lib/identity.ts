@@ -1,41 +1,16 @@
 // Anonymous identity and host tokens, persisted in localStorage.
 // Storage can be unavailable (private mode, blocked site data), so every access is guarded and
-// falls back to memory for the lifetime of the page.
+// falls back to memory for the lifetime of the page (see storage.ts).
+import { readKey, removeKey, writeKey } from './storage'
 
-const GUEST_KEY = 'dj.guestId'
-const NICK_KEY = 'dj.nickname'
-const LAST_HOSTED_KEY = 'dj.lastHostedRoom'
-const hostKey = (code: string) => `dj.hostToken.${code.toUpperCase()}`
+const GUEST_KEY = 'syn.guestId'
+const NICK_KEY = 'syn.nickname'
+const LAST_HOSTED_KEY = 'syn.lastHostedRoom'
+const hostKey = (code: string) => `syn.hostToken.${code.toUpperCase()}`
 
-const memory = new Map<string, string>()
-
-function read(key: string): string | null {
-  try {
-    const v = window.localStorage.getItem(key)
-    if (v !== null) return v
-  } catch {
-    /* storage unavailable */
-  }
-  return memory.get(key) ?? null
-}
-
-function write(key: string, value: string): void {
-  memory.set(key, value)
-  try {
-    window.localStorage.setItem(key, value)
-  } catch {
-    /* storage unavailable */
-  }
-}
-
-function remove(key: string): void {
-  memory.delete(key)
-  try {
-    window.localStorage.removeItem(key)
-  } catch {
-    /* storage unavailable */
-  }
-}
+const read = readKey
+const write = writeKey
+const remove = removeKey
 
 /** UUID v4. crypto.randomUUID only exists in secure contexts (https/localhost), but phones on the
  *  LAN use plain http, so fall back to getRandomValues, which works everywhere. */

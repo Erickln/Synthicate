@@ -10,7 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/Erickln/DemocraJam/backend/internal/store"
+	"github.com/Erickln/Synthicate/backend/internal/store"
 )
 
 var (

@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { t } from '../../i18n/en'
 import type { ConnStatus } from '../../lib/socket'
-import { Brand, ConnectionPill } from '../common'
+import { ConnectionPill } from '../common'
+import { EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../TopBar'
 import { AlertIcon, LockIcon, PencilIcon } from '../icons'
 
 export function NicknamePrompt({
@@ -63,9 +64,14 @@ export function GuestHeader({
   return (
     <header className="sticky top-0 z-20 border-b border-white/5 bg-bg/60 backdrop-blur-xl" data-testid="guest-header">
       <div className="mx-auto flex max-w-7xl items-center gap-2 px-4 py-3 lg:px-6">
-        <Brand className="mr-1 text-xl sm:text-2xl" />
+        <LogoButton className="text-xl sm:text-2xl" />
         <ConnectionPill status={status} />
+        <div className="hidden min-w-0 md:flex">
+          <PartyLinkChip url={`${window.location.origin}/`} />
+        </div>
         <div className="flex-1" />
+        <EffectsMenu />
+        <GitHubButton />
         <button
           onClick={onRename}
           className="glass flex min-h-11 max-w-[40%] items-center gap-2 rounded-2xl px-3 text-sm text-muted hover:bg-white/10 hover:text-ink"

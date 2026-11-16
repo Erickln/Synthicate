@@ -171,8 +171,8 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
   // Dev-only hook for the automated e2e test. Stripped from production builds.
   useEffect(() => {
     if (!import.meta.env.DEV || !player) return
-    const w = window as unknown as { __djGuest?: unknown }
-    w.__djGuest = {
+    const w = window as unknown as { __synGuest?: unknown }
+    w.__synGuest = {
       currentTime: () => player.currentTime(),
       lastState: () => lastStateRef.current,
       status: () => statusRef.current,
@@ -190,7 +190,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       },
     }
     return () => {
-      delete w.__djGuest
+      delete w.__synGuest
     }
   }, [player, setStatusBoth])
 

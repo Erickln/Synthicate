@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 const songsJSON = `[{"videoId":"aaaaaaaaaaa","title":"Get Lucky","artist":"Daft Punk","thumbnail":"t.jpg","durationSeconds":369}]`
@@ -286,5 +287,32 @@ func TestForYouClient(t *testing.T) {
 	_, err = c.ForYou(context.Background(), 25)
 	if !errors.Is(err, ErrNotConnected) || ErrNotConnected.ErrorCode() != "not_connected" {
 		t.Fatalf("not connected err = %v", err)
+	}
+}
+
+func TestLikeStatusAndRate(t *testing.T) {
+	var lastBody string
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/likestatus":
+			_, _ = w.Write([]byte(`{"liked":true}`))
+		case "/rate":
+			b, _ := io.ReadAll(r.Body)
+			lastBody = string(b)
+			_, _ = w.Write([]byte(`{"liked":false}`))
+		}
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	liked, err := c.LikeStatus(context.Background(), "aaaaaaaaaaa")
+	if err != nil || !liked {
+		t.Fatalf("like status = %v %v", liked, err)
+	}
+	if err := c.Rate(context.Background(), "aaaaaaaaaaa", false); err != nil || !strings.Contains(lastBody, `"rating":"INDIFFERENT"`) {
+		t.Fatalf("rate: %v body=%s", err, lastBody)
+	}
+	nc := newFake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
+	c2 := NewClient(nc.srv.URL, time.Second, NewCache(time.Minute, 10))
+	if _, err := c2.LikeStatus(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("not connected: %v", err)
 	}
 }

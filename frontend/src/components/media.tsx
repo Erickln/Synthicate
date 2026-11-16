@@ -2,20 +2,23 @@ import { t } from '../i18n/en'
 import type { VolumeState } from '../lib/prefs'
 import { stepVolume } from '../lib/volume'
 import type { Song } from '../types/ws'
-import { MuteIcon, SpeakerIcon } from './icons'
+import { MinusIcon, MuteIcon, PlusBoldIcon, SpeakerIcon } from './icons'
+import { Tip } from './ui/Tip'
 
 /** "Song" (YouTube Music audio track) or "Video" (official music video) label. */
 export function KindBadge({ song }: { song: Song }) {
   if (!song.kind) return null
   const video = song.kind === 'video'
   return (
-    <span
-      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${video ? 'bg-sky-500/15 text-sky-300' : 'bg-ok/15 text-ok'}`}
-      data-testid="kind-badge"
-      data-kind={song.kind}
-    >
-      {video ? t.media.video : t.media.song}
-    </span>
+    <Tip text={video ? t.tips.video : t.tips.song}>
+      <span
+        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${video ? 'bg-sky-500/15 text-sky-300' : 'bg-ok/15 text-ok'}`}
+        data-testid="kind-badge"
+        data-kind={song.kind}
+      >
+        {video ? t.media.video : t.media.song}
+      </span>
+    </Tip>
   )
 }
 
@@ -36,7 +39,7 @@ export function VolumeControl({
 }) {
   const muted = volume.muted || volume.level === 0
   const shown = volume.muted ? 0 : volume.level
-  const stepBtn = 'flex h-12 w-11 shrink-0 items-center justify-center rounded-2xl bg-surface-2 text-2xl font-bold leading-none text-ink transition hover:bg-white/15 active:scale-95 disabled:opacity-40'
+  const stepBtn = 'flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-surface-2 text-ink transition hover:bg-white/15 active:scale-95 disabled:opacity-40'
   return (
     <div className={`flex items-center ${large ? 'gap-2' : 'gap-3'} ${className}`} data-testid="volume-control">
       <button
@@ -52,7 +55,7 @@ export function VolumeControl({
       </button>
       {large && (
         <button onClick={() => onChange(stepVolume(volume, -1))} disabled={shown <= 0} aria-label={t.media.down} title={t.media.down} className={stepBtn} data-testid="volume-down">
-          −
+          <MinusIcon className="h-5 w-5" />
         </button>
       )}
       <input
@@ -68,7 +71,7 @@ export function VolumeControl({
       />
       {large && (
         <button onClick={() => onChange(stepVolume(volume, 1))} disabled={shown >= 100} aria-label={t.media.up} title={t.media.up} className={stepBtn} data-testid="volume-up">
-          +
+          <PlusBoldIcon className="h-5 w-5" />
         </button>
       )}
       {large && (

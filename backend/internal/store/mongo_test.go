@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Erickln/DemocraJam/backend/internal/store"
-	"github.com/Erickln/DemocraJam/backend/internal/store/storetest"
+	"github.com/Erickln/Synthicate/backend/internal/store"
+	"github.com/Erickln/Synthicate/backend/internal/store/storetest"
 )
 
 func TestEnsureIndexes(t *testing.T) {

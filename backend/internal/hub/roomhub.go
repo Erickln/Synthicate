@@ -13,7 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
 // Actor commands.
@@ -39,7 +39,14 @@ type (
 		err    error
 		forYou bool // from the account's picks (ForYou), not the seed's radio
 	}
-	cmdStop   struct{}
+	cmdStop struct{}
+	cmdLike struct {
+		videoID   string
+		liked     bool
+		available bool
+		err       error // a failed like/unlike (reported to the host)
+		reqID     string
+	}
 	cmdImport struct {
 		c     *Client
 		reqID string
@@ -74,6 +81,7 @@ type RoomHub struct {
 	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
 	// forYouSkip: ForYou added nothing new (or failed) while this seed played: use radio for it.
 	forYouSkip string
+	likeFor    string // video whose like state was last sent to the host tab
 
 	persist *persister
 	cmds    chan any
@@ -170,6 +178,8 @@ func (rh *RoomHub) handle(cmd any) bool {
 		rh.handleRadio(c)
 	case cmdImport:
 		rh.handleImport(c)
+	case cmdLike:
+		rh.handleLike(c)
 	case cmdRotateToken:
 		rh.room.HostTokenHash = c.hash
 		rh.persistNow()
@@ -212,6 +222,7 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 		}
 		rh.host = c
 		rh.stopGrace()
+		rh.likeFor = "" // tell the new host tab the like state of the current song
 	}
 	rh.clients[c] = struct{}{}
 	rh.stopIdle()
@@ -504,6 +515,25 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		rh.broadcastRoster()
 		return false
 
+	case TypeHostLike:
+		var p LikePayload
+		if !decode(&p) {
+			return false
+		}
+		acct := opts.Account
+		if acct == nil || !videoIDRe.MatchString(p.VideoID) {
+			fail(CodeInvalidMessage, "can't like that song")
+			return false
+		}
+		ctx, reqID := rh.ctx, env.RequestID
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			err := acct.Rate(ctx, p.VideoID, p.Like)
+			rh.post(cmdLike{videoID: p.VideoID, liked: p.Like, available: true, err: err, reqID: reqID})
+		}()
+		return false
+
 	case TypeHostImport:
 		var p ImportPayload
 		if !decode(&p) {
@@ -730,6 +760,48 @@ func (rh *RoomHub) broadcastNowPlaying() {
 	for c := range rh.clients {
 		rh.sendTo(c, rh.nowPlayingMsg(c))
 	}
+	rh.refreshLike()
+}
+
+// refreshLike fetches (in the background) whether the host's account likes the current song,
+// once per song, and sends it to the host tab.
+func (rh *RoomHub) refreshLike() {
+	acct := rh.h.opts.Account
+	np := rh.room.NowPlaying
+	if acct == nil || rh.host == nil || np == nil || np.Song.VideoID == rh.likeFor {
+		return
+	}
+	vid := np.Song.VideoID
+	rh.likeFor = vid
+	ctx := rh.ctx
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		liked, err := acct.LikeStatus(ctx, vid)
+		res := cmdLike{videoID: vid, liked: liked, available: true}
+		if err != nil {
+			res.available = errorCode(err) != "not_connected"
+			if res.available {
+				rh.log.Warn("like status failed", "err", err)
+			}
+		}
+		rh.post(res)
+	}()
+}
+
+func (rh *RoomHub) handleLike(res cmdLike) {
+	if rh.host == nil {
+		return
+	}
+	if res.err != nil {
+		if errorCode(res.err) == "not_connected" {
+			rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID}))
+			return
+		}
+		rh.sendTo(rh.host, errorMsg(CodeLikeFailed, "couldn't update the like on YouTube Music", res.reqID))
+		return
+	}
+	rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Liked: res.liked, Available: res.available}))
 }
 
 func (rh *RoomHub) broadcast(msg []byte) {

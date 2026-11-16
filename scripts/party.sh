@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a DemocraJam party from this PC, shared with friends through a Cloudflare quick tunnel.
+# Run a Synthicate party from this PC, shared with friends through a Cloudflare quick tunnel.
 #
 #   ./scripts/party.sh               # build, start everything, open the tunnel, open the Host page
 #   ./scripts/party.sh --no-tunnel   # local only (no public URL)
@@ -10,7 +10,7 @@
 #
 # Ctrl-C stops the party but keeps the Cloudflare tunnel running, so the next party reuses the same
 # public link (until this PC/WSL restarts or Cloudflare drops it; then a new one opens by itself).
-# Rooms are kept in the Docker volume "democrajam-mongo".
+# Rooms are kept in the Docker volume "synthicate-mongo".
 # Ports (override with env): PARTY_PORT=8090 PARTY_MONGO_PORT=27018 PARTY_SEARCH_PORT=8002
 set -euo pipefail
 
@@ -18,9 +18,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${PARTY_PORT:-8090}"
 MONGO_PORT="${PARTY_MONGO_PORT:-27018}"
 SEARCH_PORT="${PARTY_SEARCH_PORT:-8002}"
-MONGO_CTR=dj-mongo-party
-SEARCH_CTR=dj-search-party
-VOLUME=democrajam-mongo
+MONGO_CTR=syn-mongo-party
+SEARCH_CTR=syn-search-party
+VOLUME=synthicate-mongo
 RUN_DIR="$ROOT/.party" # logs; also the backend's working dir, so backend/.env (Atlas) is NOT loaded
 TUNNEL=1 OPEN=1 RESET=0 NEW_TUNNEL=0 STOP_TUNNEL=0
 
@@ -122,7 +122,7 @@ log "building the app…"
 [[ -d "$ROOT/frontend/node_modules" ]] || (cd "$ROOT/frontend" && npm ci --no-fund --no-audit --loglevel=error)
 (cd "$ROOT/frontend" && npm run build --silent >"$RUN_DIR/frontend-build.log" 2>&1) || { tail -20 "$RUN_DIR/frontend-build.log"; die "frontend build failed"; }
 (cd "$ROOT/backend" && go build -o bin/server ./cmd/server) || die "backend build failed"
-docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null || die "search-service image build failed"
+docker build -q -t synthicate-search "$ROOT/search-service" >/dev/null || die "search-service image build failed"
 
 # ---- 3. Services (bound to 127.0.0.1 only) ---------------------------------------------------
 docker rm -f "$SEARCH_CTR" "$MONGO_CTR" >/dev/null 2>&1 || true
@@ -132,7 +132,7 @@ SEARCH_ARGS=()
 if [[ -f "$ROOT/search-service/.auth/browser.json" ]]; then
   SEARCH_ARGS=(--user "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT/search-service/.auth:/auth:ro" -e YTM_AUTH_FILE=/auth/browser.json)
 fi
-docker run -d --rm --name "$SEARCH_CTR" -p "127.0.0.1:$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" democrajam-search >/dev/null
+docker run -d --rm --name "$SEARCH_CTR" -p "127.0.0.1:$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" synthicate-search >/dev/null
 if [[ ${#SEARCH_ARGS[@]} -gt 0 ]]; then
   log "YouTube Music account connected: autoplay follows your taste"
 else
@@ -161,7 +161,7 @@ BACKEND_ENV=(
   HOST_ONLY_ROOMS=1
   STATIC_DIR="$ROOT/frontend/dist"
   MONGO_URI="mongodb://127.0.0.1:$MONGO_PORT"
-  MONGO_DB=democrajam
+  MONGO_DB=synthicate
   SEARCH_SERVICE_URL="http://127.0.0.1:$SEARCH_PORT"
 )
 # Local, gitignored party settings (see party.env.example). Only known keys; values never printed.
@@ -218,7 +218,7 @@ fi
 # ---- 6. Ready --------------------------------------------------------------------------------
 HOST_URL="http://localhost:$PORT/host"
 echo
-printf '  %s🎉 DemocraJam party is running%s\n\n' "$c_green" "$c_off"
+printf '  %s🎉 Synthicate party is running%s\n\n' "$c_green" "$c_off"
 printf '  Host (open on this PC, signed in to YouTube Premium):  %s\n' "$HOST_URL"
 if [[ -n "$PUBLIC_URL" ]]; then
   printf '  Friends join at:  %s%s/%s   (the QR code on the Host screen points here)\n' "$c_green" "$PUBLIC_URL" "$c_off"

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ControlsPanel } from '../components/ControlsPanel'
-import { Brand, ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
+import { ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
+import { LikeButton } from '../components/host/LikeButton'
+import { EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../components/TopBar'
+import { SplitPane } from '../components/ui/SplitPane'
+import { EffectsLayer } from '../effects/EffectsLayer'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
 import { AddSongDrawer } from '../components/host/AddSongDrawer'
 import { JoinPanel } from '../components/host/HostPanels'
@@ -114,18 +118,6 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
     if (nowPlaying) send('host_restart_song', { currentItemId: nowPlaying.id })
   }, [nowPlaying, send])
 
-  // Host-only: copy the public link (the party's tunnel URL) to share it.
-  const copyUrl = useCallback(async () => {
-    const url = `${publicBase}/`
-    const store = useRoomStore.getState()
-    try {
-      await navigator.clipboard.writeText(url)
-      store.pushToast(t.host.copied, 'info')
-    } catch {
-      store.pushToast(t.host.copyFailed + url, 'info')
-    }
-  }, [publicBase])
-
   const confirm = (d: Dialog) => setDialog(d)
 
   // Keyboard shortcuts (ignored while typing, or while a dialog or the drawer is open).
@@ -176,28 +168,46 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
 
       {(controlsVisible || !online) && (
         <header className="flex shrink-0 flex-wrap items-center gap-2" data-testid="host-toolbar">
-          <Brand className="mr-1 text-2xl" />
+          <LogoButton />
           <ConnectionPill status={status} />
+          {controlsVisible && <PartyLinkChip url={`${publicBase}/`} qr={{ shown: showQr, onToggle: toggleQr }} />}
           <div className="flex-1" />
           {controlsVisible && (
-            <BarButton testid="ctl-add" primary disabled={!online} onClick={() => setAdding(true)} title={t.admin.shortcuts}>
-              <PlusIcon className="h-5 w-5" /> {t.host.controls.addSong}
-            </BarButton>
+            <>
+              <EffectsMenu />
+              <GitHubButton />
+              <BarButton testid="ctl-add" primary disabled={!online} onClick={() => setAdding(true)} title={t.admin.shortcuts}>
+                <PlusIcon className="h-5 w-5" /> {t.host.controls.addSong}
+              </BarButton>
+            </>
           )}
         </header>
       )}
 
-      {/* Two columns, sized for the host's half-width (~10.5:9) window.
-          Left: Now Playing, then the host controls. Right: the queue (grows) over the people list. */}
-      <main className="grid min-h-0 flex-1 gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(330px,1fr)]" data-testid="host-layout">
+      {/* Two resizable columns (drag the wall), sized for the host's half-width ~10.5:9 window
+          (1050×900 up to half of a 3440×1440 ultra-wide). Left: Now Playing + host controls.
+          Right: the queue (grows) over the people list. */}
+      <SplitPane
+        storageKey="syn.split.host"
+        defaultPct={58}
+        minWidth={768}
+        className="min-h-0 flex-1"
+        stackedClassName="flex min-h-0 flex-col gap-4 overflow-y-auto"
+        testid="host-layout"
+        left={
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto" data-testid="host-left">
-          <section className="glass flex flex-col gap-3 rounded-3xl p-3" data-testid="host-hero">
+          <section className="glass flex flex-col gap-2.5 rounded-3xl p-3" data-testid="host-hero">
             <div className="mx-auto w-full max-w-[calc((100vh_-_26rem)*16/9)] min-w-0">
               <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
             </div>
-            <div className="flex flex-col gap-3 px-2 pb-1">
+            <div className="flex flex-col gap-2.5 px-2">
               <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" size="md" />
-              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
+              {controlsVisible && (
+                <div className="flex items-center gap-2">
+                  <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
+                  <LikeButton send={send} nowPlaying={nowPlaying} />
+                </div>
+              )}
             </div>
           </section>
 
@@ -216,18 +226,16 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
               onSongLimit={(limit) => send('host_set_song_limit', { limit })}
               host={{
                 acceptVideos,
-                showQr,
                 onClearQueue: () => confirm({ kind: 'clear' }),
                 onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
                 onImport: (url) => !!send('host_import_playlist', { url }),
-                onToggleQr: toggleQr,
-                onCopyUrl: copyUrl,
                 onEnd: () => confirm({ kind: 'end' }),
               }}
             />
           )}
         </div>
-
+        }
+        right={
         <div className="flex min-h-0 flex-col gap-4" data-testid="host-right">
           {showQr && <JoinPanel url={`${publicBase}/`} compact />}
           <SortableQueue
@@ -246,7 +254,9 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
             onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
           />
         </div>
-      </main>
+        }
+      />
+      <EffectsLayer />
 
       {adding && controlsVisible && online && <AddSongDrawer send={send} queue={queue} nowPlaying={nowPlaying} onClose={closeDrawer} />}
 

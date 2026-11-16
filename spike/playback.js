@@ -1,4 +1,4 @@
-// DemocraJam Phase 0 playback spike. Throwaway; not part of the app.
+// Synthicate Phase 0 playback spike. Throwaway; not part of the app.
 /* global YT */
 'use strict';
 

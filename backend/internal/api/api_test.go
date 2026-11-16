@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Erickln/DemocraJam/backend/internal/room"
-	"github.com/Erickln/DemocraJam/backend/internal/search"
+	"github.com/Erickln/Synthicate/backend/internal/room"
+	"github.com/Erickln/Synthicate/backend/internal/search"
 )
 
 type fakeRooms struct {

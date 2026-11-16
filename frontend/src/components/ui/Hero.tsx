@@ -5,6 +5,7 @@ import type { QueueItem } from '../../types/ws'
 import { LockIcon, MusicBars, PauseIcon } from '../icons'
 import { KindBadge } from '../media'
 import { AddedByLabel, ItemBadges } from './queue'
+import { ArtistLink, SongLink } from './SongLink'
 
 /** Large album art for the hero (square, rounded, with a soft glow). */
 export function HeroArt({ item, className = 'h-40 w-40' }: { item: QueueItem | null; className?: string }) {
@@ -43,7 +44,7 @@ export function NowPlayingInfo({
   children?: ReactNode
 }) {
   return (
-    <section className="flex min-w-0 flex-1 flex-col gap-3" data-testid={testid}>
+    <section className={`flex min-w-0 flex-1 flex-col ${size === 'md' ? 'gap-2' : 'gap-3'}`} data-testid={testid}>
       <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-[0.25em]">
         <span className={`inline-flex items-center gap-2 ${paused && item ? 'text-warn' : 'text-accent-2'}`}>
           {paused && item ? <PauseIcon className="h-4 w-4" /> : <MusicBars className="h-4 w-4" playing={!!item} />}
@@ -58,13 +59,24 @@ export function NowPlayingInfo({
       </div>
       {item ? (
         <div className="min-w-0">
-          <h2 className={`font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : size === 'md' ? 'text-2xl xl:text-3xl' : 'text-2xl lg:text-3xl'}`}>
+          <h2 className={`font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : size === 'md' ? 'text-2xl xl:text-4xl' : 'text-2xl lg:text-3xl'}`}>
             <span className="line-clamp-2 break-words" data-testid={titleTestid}>
-              {item.song.title}
+              <SongLink song={item.song} />
             </span>
           </h2>
-          <p className={`mt-1 truncate font-medium text-ink/85 ${size === 'xl' ? 'text-xl' : size === 'md' ? 'text-base' : 'text-lg'}`}>{item.song.artist}</p>
+          {/* The host's compact hero (md) puts the artist and "requested by" on one line. */}
+          {size !== 'md' && (
+            <p className={`mt-1 truncate font-medium text-ink/85 ${size === 'xl' ? 'text-xl' : 'text-lg'}`}>
+              <ArtistLink song={item.song} />
+            </p>
+          )}
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+            {size === 'md' && (
+              <>
+                <ArtistLink song={item.song} className="text-base font-medium text-ink/85 xl:text-xl" />
+                <span aria-hidden>·</span>
+              </>
+            )}
             <KindBadge song={item.song} />
             {!item.isAutoplay && <span>{t.queue.requestedBy}</span>}
             <AddedByLabel item={item} />

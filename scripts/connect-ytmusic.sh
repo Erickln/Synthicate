@@ -26,7 +26,7 @@ command -v docker >/dev/null 2>&1 || { echo "Docker is required." >&2; exit 1; }
 mkdir -p "$AUTH_DIR"
 chmod 700 "$AUTH_DIR"
 log "building the search-service image…"
-docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
+docker build -q -t synthicate-search "$ROOT/search-service" >/dev/null
 
 cat <<EOF
 
@@ -40,13 +40,13 @@ ${c_bold}Copy your YouTube Music request headers:${c_off}
 
 EOF
 
-docker run -it --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" democrajam-search \
+docker run -it --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" synthicate-search \
   ytmusicapi browser --file /auth/browser.json
 chmod 600 "$AUTH_FILE"
 
 log "checking the login…"
 # Drop header lines Chrome adds that break signed-in requests (e.g. content-encoding), then verify.
-if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" democrajam-search python -c '
+if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" synthicate-search python -c '
 import json
 from app.main import clean_auth_headers
 from ytmusicapi import YTMusic
