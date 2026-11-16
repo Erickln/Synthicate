@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ControlsPanel } from '../components/ControlsPanel'
-import { EndScreen, Toasts, WaitingScreen } from '../components/common'
+import { ConfirmDialog, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { Banners, GuestHeader, NicknamePrompt } from '../components/guest/GuestChrome'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
 import { PeoplePanel } from '../components/PeopleList'
@@ -14,7 +14,7 @@ import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { useSongSearch } from '../hooks/useSongSearch'
 import { t } from '../i18n/en'
-import { myPendingCount } from '../lib/guest'
+import { myPendingCount, powersOf, protectedIds } from '../lib/guest'
 import { getNickname, hasChosenNickname, setNickname } from '../lib/identity'
 import { getListenPref, setListenPref } from '../lib/prefs'
 import { useRoomStore } from '../stores/roomStore'
@@ -82,7 +82,10 @@ function GuestRoom({
   const send = useRoomConnection(code, { nickname })
   const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
     useRoomStore()
-  const isMod = role === 'moderator'
+  const powers = powersOf(role)
+  const isCohost = role === 'cohost'
+  // Moderators and the co-host are exempt from the limit and lock and get row actions.
+  const isMod = powers !== 'none'
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Record<string, Pending>>({})
@@ -113,14 +116,24 @@ function GuestRoom({
   }
   const add = (song: Song) => track(song.videoId, send('add_song', { song }))
   const toggleVote = (item: QueueItem) => track(item.id, send('toggle_vote', { itemId: item.id }))
-  // Moderators can't ban the host or other moderators (the server enforces it too).
-  const protectedIds = new Set(roster.filter((u) => u.role !== 'guest').map((u) => u.publicId))
+  const [dialog, setDialog] = useState<'clear' | 'end' | null>(null)
   const modActions = {
     moveTop: (item: QueueItem) => send('host_move_song', { itemId: item.id, toIndex: 0 }),
     unpin: (item: QueueItem) => send('host_unpin_song', { itemId: item.id }),
     remove: (item: QueueItem) => send('host_remove_song', { itemId: item.id }),
     ban: (item: QueueItem) => item.addedBy && send('host_ban_guest', { publicId: item.addedBy.publicId }),
-    protectedIds,
+    // Moderators can't ban staff; the co-host can ban moderators (the server enforces it too).
+    protectedIds: protectedIds(roster, powers),
+  }
+  const copyUrl = async () => {
+    const url = `${window.location.origin}/`
+    const store = useRoomStore.getState()
+    try {
+      await navigator.clipboard.writeText(url)
+      store.pushToast(t.host.copied, 'info')
+    } catch {
+      store.pushToast(t.host.copyFailed + url, 'info')
+    }
   }
   const toggleListening = () => {
     setListening((on) => {
@@ -177,6 +190,19 @@ function GuestRoom({
               onRestart={() => send('host_restart_song', { currentItemId: current })}
               onLockToggle={() => send('host_lock_queue', { locked: !locked })}
               onSongLimit={(limit) => send('host_set_song_limit', { limit })}
+              title={isCohost ? t.admin.cohostTitle : undefined}
+              host={
+                isCohost
+                  ? {
+                      acceptVideos,
+                      onClearQueue: () => setDialog('clear'),
+                      onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
+                      onImport: (url) => !!send('host_import_playlist', { url }),
+                      onCopyUrl: copyUrl,
+                      onEnd: () => setDialog('end'),
+                    }
+                  : undefined
+              }
             />
           )}
 
@@ -207,10 +233,37 @@ function GuestRoom({
           data-testid="guest-right"
         >
           <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
-          <PeoplePanel users={roster} myPublicId={publicId} canManage={false} />
+          <PeoplePanel
+            users={roster}
+            myPublicId={publicId}
+            canManage={isCohost && online}
+            onSetModerator={(u, moderator) => send('host_set_moderator', { publicId: u.publicId, moderator })}
+          />
         </div>
       </main>
 
+      {dialog === 'clear' && (
+        <ConfirmDialog
+          title={t.host.confirmClearTitle}
+          body={t.host.confirmClearBody}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            setDialog(null)
+            send('host_clear_queue', {})
+          }}
+        />
+      )}
+      {dialog === 'end' && (
+        <ConfirmDialog
+          title={t.host.confirmEndTitle}
+          body={t.host.confirmEndBody}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            setDialog(null)
+            send('host_close_room', {})
+          }}
+        />
+      )}
       {renaming && (
         <NicknamePrompt
           initial={nickname}

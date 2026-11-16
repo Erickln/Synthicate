@@ -27,6 +27,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
+// ErrorCode is the stable code (lets other packages check it without importing this one).
+func (e *Error) ErrorCode() string { return e.Code }
+
 // PublicMessage is safe to show to users.
 func (e *Error) PublicMessage() string { return e.Message }
 
@@ -35,6 +38,8 @@ var (
 	ErrQueryTooLong = &Error{http.StatusBadRequest, "query_too_long", fmt.Sprintf("query must be at most %d characters", MaxQueryLength)}
 	ErrTimeout      = &Error{http.StatusGatewayTimeout, "search_timeout", "search service did not respond in time"}
 	ErrUnavailable  = &Error{http.StatusBadGateway, "search_unavailable", "search service is unavailable"}
+	// ErrNotConnected: no YouTube Music account is connected to the search service (For You).
+	ErrNotConnected = &Error{http.StatusConflict, "not_connected", "no YouTube Music account is connected"}
 )
 
 // Client calls the Python search service, caching search results.
@@ -140,11 +145,23 @@ func (c *Client) get(ctx context.Context, path string, params url.Values) ([]roo
 			return nil, &Error{http.StatusBadRequest, ue.Error.Code, ue.Error.Message}
 		}
 		return nil, &Error{http.StatusBadRequest, "invalid_request", "invalid search request"}
+	case resp.StatusCode == http.StatusConflict:
+		return nil, ErrNotConnected
 	case resp.StatusCode == http.StatusGatewayTimeout:
 		return nil, ErrTimeout
 	default:
 		return nil, ErrUnavailable
 	}
+}
+
+// ForYou returns tracks picked for the connected YouTube Music account (personalized autoplay).
+// ErrNotConnected when no account is connected. Implements hub.ForYou.
+func (c *Client) ForYou(ctx context.Context, limit int) ([]room.Song, error) {
+	songs, err := c.get(ctx, "/foryou", url.Values{"limit": {strconv.Itoa(limit)}})
+	if err == nil {
+		c.catalog.Record(songs)
+	}
+	return songs, err
 }
 
 func isTimeout(err error) bool {
@@ -164,8 +181,17 @@ type playlistBody struct {
 // Playlist reads a public YouTube Music playlist (songs + official videos, same filtering as
 // search) and records its tracks in the catalog. Implements hub.Importer.
 func (c *Client) Playlist(ctx context.Context, playlistID string, limit int) (string, []room.Song, int, error) {
-	q := url.Values{"id": {playlistID}, "limit": {strconv.Itoa(limit)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/playlist?"+q.Encode(), nil)
+	return c.list(ctx, "/playlist", url.Values{"id": {playlistID}, "limit": {strconv.Itoa(limit)}}, "playlist_unavailable", "playlist not found")
+}
+
+// Mix reads the YouTube Music mix of one song (what a watch?v= link plays), the song first.
+// Implements hub.Importer.
+func (c *Client) Mix(ctx context.Context, videoID string, limit int) (string, []room.Song, int, error) {
+	return c.list(ctx, "/mix", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}}, "mix_unavailable", "couldn't build a mix from that song")
+}
+
+func (c *Client) list(ctx context.Context, path string, q url.Values, notFoundCode, notFoundMsg string) (string, []room.Song, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return "", nil, 0, fmt.Errorf("build request: %w", err)
 	}
@@ -196,7 +222,7 @@ func (c *Client) Playlist(ctx context.Context, playlistID string, limit int) (st
 		if json.Unmarshal(body, &ue) == nil && ue.Error.Code != "" {
 			return "", nil, 0, &Error{resp.StatusCode, ue.Error.Code, ue.Error.Message}
 		}
-		return "", nil, 0, &Error{resp.StatusCode, "playlist_unavailable", "playlist not found"}
+		return "", nil, 0, &Error{resp.StatusCode, notFoundCode, notFoundMsg}
 	case http.StatusGatewayTimeout:
 		return "", nil, 0, ErrTimeout
 	default:

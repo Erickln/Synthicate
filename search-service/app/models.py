@@ -26,6 +26,7 @@ class ErrorBody(BaseModel):
 
 class HealthBody(BaseModel):
     status: str
+    personalized: bool = False  # a YouTube Music account is connected
 
 
 class PlaylistBody(CamelModel):

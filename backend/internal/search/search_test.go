@@ -246,3 +246,45 @@ func TestPlaylistClient(t *testing.T) {
 		t.Fatalf("missing playlist err = %v", err)
 	}
 }
+
+func TestMixClient(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"title":"Mix – Seed","total":2,"songs":[{"videoId":"seedseedsee","title":"Seed","artist":"A","thumbnail":"","durationSeconds":200,"kind":"song"}]}`))
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	title, songs, total, err := c.Mix(context.Background(), "seedseedsee", 50)
+	if err != nil || title != "Mix – Seed" || total != 2 || len(songs) != 1 {
+		t.Fatalf("mix = %q %v %d %v", title, songs, total, err)
+	}
+	if got := f.last.Load().(string); got != "/mix?limit=50&videoId=seedseedsee" {
+		t.Errorf("upstream got %q", got)
+	}
+	if _, ok := c.Lookup("seedseedsee"); !ok {
+		t.Fatal("mix tracks must be recorded in the catalog")
+	}
+}
+
+func TestForYouClient(t *testing.T) {
+	connected := true
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+		if !connected {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_connected","message":"no account"}}`))
+			return
+		}
+		okHandler(w, nil)
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	songs, err := c.ForYou(context.Background(), 25)
+	if err != nil || len(songs) != 1 || f.last.Load().(string) != "/foryou?limit=25" {
+		t.Fatalf("foryou = %v %v (%v)", songs, err, f.last.Load())
+	}
+	if _, ok := c.Lookup("aaaaaaaaaaa"); !ok {
+		t.Fatal("for-you tracks must be recorded in the catalog")
+	}
+	connected = false
+	_, err = c.ForYou(context.Background(), 25)
+	if !errors.Is(err, ErrNotConnected) || ErrNotConnected.ErrorCode() != "not_connected" {
+		t.Fatalf("not connected err = %v", err)
+	}
+}

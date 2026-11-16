@@ -34,14 +34,16 @@ type (
 		msg []byte
 	}
 	cmdRadio struct {
-		seed  string
-		songs []room.Song
-		err   error
+		seed   string
+		songs  []room.Song
+		err    error
+		forYou bool // from the account's picks (ForYou), not the seed's radio
 	}
 	cmdStop   struct{}
 	cmdImport struct {
 		c     *Client
 		reqID string
+		mix   bool
 		title string
 		songs []room.Song
 		total int
@@ -70,6 +72,8 @@ type RoomHub struct {
 	refilling     bool
 	refillRetryAt time.Time
 	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
+	// forYouSkip: ForYou added nothing new (or failed) while this seed played: use radio for it.
+	forYouSkip string
 
 	persist *persister
 	cmds    chan any
@@ -194,6 +198,11 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	}
 	c.isHost = isHost
 	c.publicID = room.PublicID(rh.code, c.guestID)
+	// The secret co-host nickname: full host powers, shown as "Host" so the name is never broadcast.
+	if secret := rh.h.opts.CohostNickname; !isHost && secret != "" && strings.EqualFold(strings.TrimSpace(c.nickname), secret) {
+		c.cohost = true
+		c.nickname = CohostDisplayName
+	}
 
 	if isHost {
 		r.HostPublicID = c.publicID
@@ -229,6 +238,8 @@ func (rh *RoomHub) roleOf(c *Client) string {
 	switch {
 	case c.isHost:
 		return RoleHost
+	case c.cohost:
+		return RoleCohost
 	case rh.room.IsModerator(c.publicID):
 		return RoleModerator
 	default:
@@ -239,7 +250,7 @@ func (rh *RoomHub) roleOf(c *Client) string {
 // broadcastRoster sends everyone the people currently connected: one entry per person (tabs merged).
 func (rh *RoomHub) broadcastRoster() {
 	byID := map[string]*RosterUser{}
-	rank := map[string]int{RoleHost: 0, RoleModerator: 1, RoleGuest: 2}
+	rank := map[string]int{RoleHost: 0, RoleCohost: 1, RoleModerator: 2, RoleGuest: 3}
 	for c := range rh.clients {
 		u, ok := byID[c.publicID]
 		if !ok {
@@ -283,8 +294,9 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 	r := rh.room
 	opts := rh.h.opts
 	now := opts.Now()
-	isMod := !c.isHost && r.IsModerator(c.publicID)
-	actor := room.Actor{GuestID: c.guestID, Nickname: c.nickname, IsHost: c.isHost, IsModerator: isMod}
+	hostPowers := c.isHost || c.cohost
+	isMod := !hostPowers && r.IsModerator(c.publicID)
+	actor := room.Actor{GuestID: c.guestID, Nickname: c.nickname, IsHost: hostPowers, IsModerator: isMod}
 	fail := func(code, msg string) { rh.sendTo(c, errorMsg(code, msg, env.RequestID)) }
 	failErr := func(err error) {
 		var re *room.RuleError
@@ -301,7 +313,11 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		}
 		return true
 	}
-	if (hostOnlyTypes[env.Type] || moderatorTypes[env.Type]) && !c.isHost {
+	if playerTypes[env.Type] && !c.isHost {
+		fail(CodeNotHost, "only the host's player can do that")
+		return false
+	}
+	if (hostOnlyTypes[env.Type] || moderatorTypes[env.Type]) && !hostPowers {
 		switch {
 		case !isMod:
 			fail(CodeNotHost, "only the host can do that")
@@ -428,8 +444,8 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			fail(CodeInvalidMessage, "invalid guest to ban")
 			return false
 		}
-		if isMod && r.IsModerator(p.PublicID) {
-			fail(CodeNotAllowed, "moderators can't ban other moderators")
+		if isMod && (r.IsModerator(p.PublicID) || rh.isCohost(p.PublicID)) {
+			fail(CodeNotAllowed, "moderators can't ban the host or other moderators")
 			return false
 		}
 		r.Ban(p.PublicID)
@@ -474,6 +490,10 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		if !decode(&p) {
 			return false
 		}
+		if rh.isCohost(p.PublicID) {
+			fail(CodeInvalidMessage, "the co-host already has host powers")
+			return false
+		}
 		if err := r.SetModerator(p.PublicID, p.Moderator); err != nil {
 			failErr(err)
 			return false
@@ -489,9 +509,9 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		if !decode(&p) {
 			return false
 		}
-		id, ok := ParsePlaylistID(p.URL)
+		kind, id, ok := ParseImportTarget(p.URL)
 		if !ok {
-			fail(CodeInvalidPlaylist, "paste a YouTube Music playlist link")
+			fail(CodeInvalidPlaylist, "paste a YouTube Music playlist or song link")
 			return false
 		}
 		if rh.importing {
@@ -502,7 +522,7 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			fail(CodeImportFailed, "playlist import isn't available")
 			return false
 		}
-		rh.startImport(c, env.RequestID, id)
+		rh.startImport(c, env.RequestID, kind, id)
 		return false
 
 	case TypeHostLockQueue:
@@ -586,11 +606,28 @@ func (rh *RoomHub) isCurrent(itemID string) bool {
 // maybeRefill tops the queue up to AutoplayTarget songs with autoplay radio (one fetch at a time).
 func (rh *RoomHub) maybeRefill() {
 	r := rh.room
-	if rh.h.radio == nil || rh.refilling || r.AutoplayHold || len(r.Queue) >= rh.h.opts.AutoplayTarget {
+	if (rh.h.radio == nil && rh.h.opts.ForYou == nil) || rh.refilling || r.AutoplayHold || len(r.Queue) >= rh.h.opts.AutoplayTarget {
 		return
 	}
 	seed := r.RadioSeed()
-	if seed == "" || seed == rh.exhaustedSeed || rh.h.opts.Now().Before(rh.refillRetryAt) {
+	now := rh.h.opts.Now()
+	if seed == "" || now.Before(rh.refillRetryAt) {
+		return
+	}
+	// With a YouTube Music account connected, autoplay follows the account's taste (its mixes and
+	// likes) instead of the current song's radio, so one guest's request doesn't steer the party.
+	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != seed && now.UnixNano() >= rh.h.forYouOffUntil.Load() {
+		rh.refilling = true
+		ctx := rh.ctx
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			songs, err := fy.ForYou(ctx, RadioLimit)
+			rh.post(cmdRadio{seed: seed, songs: songs, err: err, forYou: true})
+		}()
+		return
+	}
+	if rh.h.radio == nil || seed == rh.exhaustedSeed {
 		return
 	}
 	rh.refilling = true
@@ -607,19 +644,38 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 	rh.refilling = false
 	opts := rh.h.opts
 	now := opts.Now()
+	if res.forYou && res.err != nil {
+		if errorCode(res.err) == "not_connected" {
+			rh.h.forYouOffUntil.Store(now.Add(opts.ForYouRetry).UnixNano())
+		} else {
+			rh.log.Warn("autoplay for-you failed; using song radio", "err", res.err)
+			rh.forYouSkip = res.seed
+		}
+		rh.maybeRefill() // fall back to the song's radio right away
+		return
+	}
 	if res.err != nil {
 		rh.log.Warn("autoplay radio failed", "err", res.err)
 		rh.refillRetryAt = now.Add(opts.RefillBackoff)
 		return
 	}
 	added := rh.room.AddAutoplay(res.songs, now, opts.NewID, max(0, opts.AutoplayTarget-len(rh.room.Queue)))
+	if added == 0 && res.forYou {
+		rh.forYouSkip = res.seed // nothing new from the account for now: radio for this song
+		rh.maybeRefill()
+		return
+	}
 	if added == 0 {
 		// Same seed would return the same tracks: wait until the seed changes (next song).
 		rh.exhaustedSeed = res.seed
 		rh.refillRetryAt = now.Add(opts.RefillBackoff)
 		return
 	}
-	rh.log.Info("autoplay refilled", "added", added, "queue", len(rh.room.Queue))
+	source := "radio"
+	if res.forYou {
+		source = "foryou"
+	}
+	rh.log.Info("autoplay refilled", "source", source, "added", added, "queue", len(rh.room.Queue))
 	nowChanged := false
 	// The queue ran dry mid-party (something played before): start the first autoplay song.
 	if rh.room.NowPlaying == nil && rh.room.LastPlayedVideoID != "" {
@@ -831,14 +887,24 @@ func (p *persister) close() {
 }
 
 // startImport fetches a playlist in the background (it can take seconds) and reports back.
-func (rh *RoomHub) startImport(c *Client, reqID, playlistID string) {
+func (rh *RoomHub) startImport(c *Client, reqID, kind, id string) {
 	rh.importing = true
 	importer, ctx := rh.h.opts.Importer, rh.ctx
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		defer cancel()
-		title, songs, total, err := importer.Playlist(ctx, playlistID, ImportLimit)
-		rh.post(cmdImport{c: c, reqID: reqID, title: title, songs: songs, total: total, err: err})
+		var (
+			title string
+			songs []room.Song
+			total int
+			err   error
+		)
+		if kind == ImportMix {
+			title, songs, total, err = importer.Mix(ctx, id, MixLimit)
+		} else {
+			title, songs, total, err = importer.Playlist(ctx, id, ImportLimit)
+		}
+		rh.post(cmdImport{c: c, reqID: reqID, mix: kind == ImportMix, title: title, songs: songs, total: total, err: err})
 	}()
 }
 
@@ -869,4 +935,23 @@ func (rh *RoomHub) handleImport(res cmdImport) {
 	if connected {
 		rh.sendTo(res.c, encode(TypeImportDone, ImportDonePayload{Title: res.title, Added: added, Skipped: skipped}))
 	}
+}
+
+// isCohost reports whether a connected person (by public ID) joined with the co-host nickname.
+func (rh *RoomHub) isCohost(publicID string) bool {
+	for c := range rh.clients {
+		if c.publicID == publicID && c.cohost {
+			return true
+		}
+	}
+	return false
+}
+
+// errorCode extracts a stable error code (e.g. search.Error's) without importing that package.
+func errorCode(err error) string {
+	var ce interface{ ErrorCode() string }
+	if errors.As(err, &ce) {
+		return ce.ErrorCode()
+	}
+	return ""
 }

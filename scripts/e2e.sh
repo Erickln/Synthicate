@@ -16,6 +16,8 @@ export SEARCH_CTR=dj-search-e2e MONGO_CTR=dj-mongo-e2e
 # The host suite queues a fake video ID to test the "unplayable video" path, which the YouTube
 # Music catalog check would reject; that check is covered by the Go tests instead.
 export CATALOG_ENFORCE=0
+# Deterministic runs: never use a connected YouTube Music account; a test co-host name.
+export DJ_NO_YTM_AUTH=1 COHOST_NICKNAME=e2e-cohost-name
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="$ROOT/frontend/e2e/artifacts/stack.log"

@@ -4,7 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
-from app.main import app, get_ytm
+import app.main as main_mod
+from app.main import app, get_ytm, get_ytm_auth, home_mix_ids
 
 SEARCH_RESULTS = [
     {
@@ -63,6 +64,24 @@ PLAYLIST_RESULT = {
 }
 
 
+HOME_RESULT = [
+    {"title": "Quick picks", "contents": [{"title": "Some song", "videoId": "qqqqqqqqqqq"}]},
+    {"title": "Mixed for you", "contents": [
+        {"title": "My Mix 1", "playlistId": "RDTMAKmix1aaaaaa"},
+        {"title": "My Supermix", "playlistId": "RDTMAKsupermixxx"},
+        {"title": "no id"},
+    ]},
+]
+MIX_TRACKS = {"tracks": [
+    {"videoId": "m1m1m1m1m1m", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "M1", "artists": [{"name": "A"}], "length": "3:00", "thumbnail": []},
+    {"videoId": "r1r1r1r1r1r", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "R1 dup", "artists": [], "length": "4:00", "thumbnail": []},
+    {"videoId": "m2m2m2m2m2m", "videoType": "MUSIC_VIDEO_TYPE_UGC", "title": "upload", "artists": [], "length": "3:00", "thumbnail": []},
+]}
+LIKED_RESULT = {"tracks": [
+    {"videoId": "l1l1l1l1l1l", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "L1", "artists": [{"name": "B"}], "duration": "3:30", "thumbnails": []},
+]}
+
+
 class FakeYTMusic:
     def __init__(self, *, fail: bool = False, delay: float = 0.0, fail_videos_only: bool = False):
         self.fail = fail
@@ -88,17 +107,33 @@ class FakeYTMusic:
         self._maybe_fail()
         return PLAYLIST_RESULT
 
-    def get_watch_playlist(self, videoId=None, radio=False, limit=25):
+    def get_watch_playlist(self, videoId=None, playlistId=None, radio=False, limit=25):
+        if playlistId:
+            self.calls.append(("watch_playlist", playlistId, limit))
+            self._maybe_fail()
+            return MIX_TRACKS
         self.calls.append(("radio", videoId, radio, limit))
         self._maybe_fail()
         return RADIO_RESULT
 
+    def get_home(self, limit=3):
+        self.calls.append(("home", limit))
+        self._maybe_fail()
+        return HOME_RESULT
+
+    def get_liked_songs(self, limit=100):
+        self.calls.append(("liked", limit))
+        self._maybe_fail()
+        return LIKED_RESULT
+
 
 @pytest.fixture
 def make_client():
-    def _make(fake: FakeYTMusic, timeout: float = 2.0) -> TestClient:
+    def _make(fake: FakeYTMusic, timeout: float = 2.0, account: FakeYTMusic | None = None) -> TestClient:
         app.dependency_overrides[get_ytm] = lambda: fake
+        app.dependency_overrides[get_ytm_auth] = lambda: account
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
+        main_mod._mix_ids_cache.update(at=0.0, ids=[])
         return TestClient(app, raise_server_exceptions=False)
 
     yield _make
@@ -116,7 +151,8 @@ def assert_error(resp, status, code):
 def test_health(make_client):
     resp = make_client(FakeYTMusic()).get("/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    assert resp.json() == {"status": "ok", "personalized": False}
+    assert make_client(FakeYTMusic(), account=FakeYTMusic()).get("/health").json()["personalized"] is True
 
 
 def test_search_maps_and_filters(make_client):
@@ -233,3 +269,66 @@ def test_playlist_invalid_id(make_client, pid):
 def test_playlist_unavailable(make_client):
     resp = make_client(FakeYTMusic(fail=True)).get("/playlist", params={"id": "PL1234567890abc"})
     assert_error(resp, 404, "playlist_unavailable")
+
+
+# --- account (signed-in client) ---------------------------------------------------------------
+
+def test_radio_prefers_the_account_and_falls_back(make_client):
+    anon, account = FakeYTMusic(), FakeYTMusic()
+    resp = make_client(anon, account=account).get("/radio", params={"videoId": SEED})
+    assert resp.status_code == 200 and account.calls and not anon.calls
+    anon2, broken = FakeYTMusic(), FakeYTMusic(fail=True)
+    resp = make_client(anon2, account=broken).get("/radio", params={"videoId": SEED})
+    assert resp.status_code == 200, resp.text
+    assert broken.calls and anon2.calls  # expired login: the party keeps working anonymously
+
+
+# --- /mix ---------------------------------------------------------------------------------------
+
+def test_mix_puts_the_song_first_and_titles_it(make_client):
+    fake = FakeYTMusic()
+    resp = make_client(fake).get("/mix", params={"videoId": SEED, "limit": 50})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["title"] == "Mix – Seed"
+    ids = [s["videoId"] for s in body["songs"]]
+    assert ids[0] == SEED and "r2r2r2r2r2r" not in ids  # seed first; too-long track dropped
+    assert body["total"] == len(RADIO_RESULT["tracks"])
+    assert fake.calls[0] == ("radio", SEED, True, 50)
+
+
+@pytest.mark.parametrize("vid", ["", "short", "x" * 12])
+def test_mix_invalid_video_id(make_client, vid):
+    assert_error(make_client(FakeYTMusic()).get("/mix", params={"videoId": vid}), 400, "invalid_video_id")
+
+
+def test_mix_unavailable(make_client):
+    assert_error(make_client(FakeYTMusic(fail=True)).get("/mix", params={"videoId": SEED}), 404, "mix_unavailable")
+
+
+# --- /foryou ------------------------------------------------------------------------------------
+
+def test_home_mix_ids_prefers_supermix():
+    assert home_mix_ids(HOME_RESULT) == ["RDTMAKsupermixxx", "RDTMAKmix1aaaaaa"]
+    assert home_mix_ids([{"title": "Other", "contents": [{"playlistId": "RDTMAKzzz"}, {"playlistId": "PLx"}]}]) == ["RDTMAKzzz"]
+    assert home_mix_ids(None) == []
+
+
+def test_foryou_needs_an_account(make_client):
+    assert_error(make_client(FakeYTMusic()).get("/foryou"), 409, "not_connected")
+
+
+def test_foryou_merges_mixes_radio_and_likes(make_client):
+    account = FakeYTMusic()
+    resp = make_client(FakeYTMusic(), account=account).get("/foryou", params={"limit": 20})
+    assert resp.status_code == 200, resp.text
+    ids = {s["videoId"] for s in resp.json()}
+    assert {"m1m1m1m1m1m", "r1r1r1r1r1r", "l1l1l1l1l1l"} <= ids  # mix, radio from a liked song, a liked song
+    assert "m2m2m2m2m2m" not in ids and "r2r2r2r2r2r" not in ids  # uploads and too-long dropped
+    assert len(ids) == len(resp.json())  # de-duplicated
+    kinds = [c[0] for c in account.calls]
+    assert kinds.count("watch_playlist") == 2 and "home" in kinds and ("radio", "l1l1l1l1l1l", True, 20) in account.calls
+
+
+def test_foryou_upstream_failure(make_client):
+    assert_error(make_client(FakeYTMusic(), account=FakeYTMusic(fail=True)).get("/foryou"), 502, "upstream_error")

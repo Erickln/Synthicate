@@ -36,7 +36,7 @@ What this means for each phase:
 /backend           Go API + WebSocket hub
 /frontend          React SPA (Host and Guest views)
 /spike             Phase 0 throwaway experiments (not part of the app)
-/scripts           party.sh (real parties), dev.sh (dev stack), e2e.sh (browser tests)
+/scripts           party.sh (real parties), dev.sh (dev stack), e2e.sh (browser tests), connect-ytmusic.sh (account sign-in)
 /.github/workflows CI/CD (deploy.yml)
 ```
 
@@ -55,6 +55,12 @@ What this means for each phase:
   - **`/host`** starts the party with no confirmation (`POST /api/session/host`). If one is running it takes it over, with a fresh host token rotated through the room actor.
   - Room codes still exist internally (DB, `/ws?room=`).
 - **Roles (Phase 9):** Host (the `/host` connection), **Moderator** (promoted by the host from the people list, by public ID, for that party only), Guest.
+  - **Co-host (Phase 11):** a guest whose nickname matches `COHOST_NICKNAME` (trimmed, case-insensitive; empty = off) gets role `cohost`, meaning **every host power** except the player messages (`host_pop_next`, `song_error`, `host_playback` stay with the `/host` tab).
+    - Its nickname is replaced server-side with "Host" (`CohostDisplayName`), so the secret never reaches the roster or "added by". It shows with a "Co-host" badge.
+    - It's exempt from the song limit and the lock, and its songs are host picks. It can promote and revoke, clear the queue, toggle videos, import and end the party.
+    - Moderators can't ban it, and it can't be made a moderator.
+    - The guest page shows it the full controls panel (no QR toggle) plus promote buttons.
+    - Party mode reads the name from the gitignored `party.local.env` (see `party.env.example`).
   - Moderators can do everything the host can **except** end the party, promote or revoke, clear the queue, toggle videos, import playlists, and the host-only browser UI (QR toggle, Copy public link). The server answers those with `not_allowed`.
   - Moderators are exempt from the song limit and the lock. They can't ban the host or other moderators. Banning a moderator removes the role.
   - Player-originated messages (`host_pop_next`, `song_error`, `host_playback`) are host-only.
@@ -73,6 +79,12 @@ What this means for each phase:
   - `add_song` only accepts songs the server itself got from YouTube Music search or radio, and uses the server's own metadata (`CATALOG_ENFORCE`).
   - Playback still uses YouTube's iframe player: YouTube Music has no embeddable player.
 - **Autoplay buffer (Phase 8):** radio keeps about `AUTOPLAY_TARGET` (10) songs queued, seeded by the current song, else the last played, else the top request. A seed that yields nothing new isn't retried until the seed changes.
+- **Account-personalized autoplay (Phase 11):** with a YouTube Music account connected (`scripts/connect-ytmusic.sh` saves the gitignored `search-service/.auth/browser.json`; `party.sh` and `dev.sh` mount it and set `YTM_AUTH_FILE`), autoplay fills from **`/foryou`** instead of the current song's radio.
+  - `/foryou` draws on the account's "Mixed for you" mixes (My Supermix first), personalized radio from a random liked song, and a few liked songs.
+  - It falls back to song radio for the current song when For You adds nothing new or errors. On `not_connected` it uses song radio and rechecks after 10 min.
+  - `AUTOPLAY_SOURCE=radio` turns it off.
+  - The signed-in client also serves `/radio`, `/playlist` and `/mix`, falling back to anonymous if the login fails (so private playlists import too).
+  - Not covered by e2e (it needs the owner's account; `e2e.sh` sets `DJ_NO_YTM_AUTH=1`).
 - The Host gets a room code and a **host token** (stored in `localStorage`; only its hash is stored in the DB). Guests see a "Host disconnected" banner while the Host is away.
 - Rooms expire 12 h after creation or last activity. The Host can close a room manually.
 - Guests are anonymous: a UUID in `localStorage` plus an optional nickname.
@@ -126,7 +138,7 @@ Client → server:
 | `host_clear_queue` | `{}` | host | autoplay holds until the next song or request |
 | `host_set_moderator` | `{ publicId, moderator }` | host | then `role_updated` to that person, plus `roster_updated` |
 | `host_set_accept_videos` | `{ accept }` | host | reflected in `queue_updated.acceptVideos` |
-| `host_import_playlist` | `{ url }` | host | link or ID; replies `import_done` or `error import_failed` / `invalid_playlist` |
+| `host_import_playlist` | `{ url }` | host | a playlist link or ID, **or a song link** (`watch?v=`, `youtu.be/`, also inside an `RD…` auto-mix): imports that song's mix (up to 50, the song first). Replies `import_done` or `error import_failed` / `invalid_playlist` |
 | `host_playback` | `{ itemId, state: "playing"\|"paused", positionMs }` | host | the shared timeline. Sent on every state change plus a 5 s heartbeat; rebroadcast only if more than 750 ms off the prediction |
 | `join_room` | `{ guestId, nickname?, hostToken? }` | all | `guestId`: 8–64 chars `[A-Za-z0-9-]`. Nickname is trimmed, control characters removed, max 24 chars. |
 | `add_song` | `{ song: Song }` | all | Song is validated: 11-char id, title and artist ≤ 200 chars, 1–600 s, https thumbnail from ytimg/googleusercontent/ggpht |
@@ -146,12 +158,12 @@ Client → server:
 Server → client:
 | type | payload | when |
 |---|---|---|
-| `joined` | `{ role: "host"\|"moderator"\|"guest", publicId, code }` | first message after a successful join |
+| `joined` | `{ role: "host"\|"cohost"\|"moderator"\|"guest", publicId, code }` | first message after a successful join |
 | `queue_updated` | `{ queue: QueueItem[], locked, songLimit /* 0 = ∞ */, acceptVideos }` | snapshot, and after every queue change (personalized per client) |
 | `now_playing` | `{ item: QueueItem \| null, paused, positionMs, serverTime }` (position at serverTime; guests anchor it to their own clock on receipt) | snapshot, and after every play-state change |
 | `host_status` | `{ connected }` | snapshot. A disconnect is only announced after `HOST_GRACE` (3 s), so a refresh doesn't flash the banner |
 | `room_closed` | `{ reason: "closed_by_host" \| "expired" }` | then the server closes the connection with 4004 |
-| `roster_updated` | `{ users: [{ publicId, nickname?, role: "host"\|"moderator"\|"guest" }] }` | on join, leave, role change and ban. One entry per person (tabs merged), sorted host, then moderators, then by name |
+| `roster_updated` | `{ users: [{ publicId, nickname?, role: "host"\|"cohost"\|"moderator"\|"guest" }] }` | on join, leave, role change and ban. One entry per person (tabs merged), sorted host, co-host, moderators, then by name |
 | `role_updated` | `{ role }` | to every tab of the person whose role changed |
 | `import_done` | `{ title, added, skipped }` | to the host after a playlist import |
 | `error` | `{ code, message, requestId? }` | |
@@ -186,10 +198,13 @@ Any other close code means **reconnect with backoff**:
 
 ## Search service API (internal, port 8000 in the container)
 Only the Go backend calls it. Every response is JSON.
-- `GET /health` → `{"status":"ok"}` (liveness; does not call YouTube)
+- `GET /health` → `{"status":"ok","personalized":bool}` (liveness; does not call YouTube; `personalized` = an account is connected)
 - `GET /search?q=&limit=` → `Song[]`. YouTube Music `songs` filter; `limit` defaults to 20, range 1–50.
 - `GET /playlist?id=&limit=` → `{ title, songs: Song[], total }` for a public playlist (`VL` prefix accepted; up to 500 tracks). Errors: `400 invalid_playlist`, `404 playlist_unavailable` (private, missing, or an auto-generated mix).
 - `GET /radio?videoId=&limit=` → `Song[]`. `get_watch_playlist(radio=True)` with the seed track excluded; `limit` defaults to 10, range 1–50.
+- `GET /mix?videoId=&limit=` (Phase 11) → `{ title: "Mix – <song>", songs, total }`: the song's radio with the song first (limit 1–100, default 50). Errors `400 invalid_video_id`, `404 mix_unavailable`.
+- `GET /foryou?limit=` (Phase 11) → `Song[]` picked for the connected account (mixes + liked-song radio + likes, shuffled). `409 not_connected` without an account.
+- `YTM_AUTH_FILE` (env): a `ytmusicapi browser` headers file. When set and valid, a signed-in client is used first for radio, playlist, mix and foryou.
 - Every `Song` has a `videoId`, a known `durationSeconds` of at most 600, and is unique by `videoId`. Thumbnails are upscaled to 544px when the URL is a Google image URL.
 - Errors: `{"error":{"code","message"}}`.
   - `400` with code `empty_query`, `query_too_long` (more than 200 chars), `invalid_video_id`, or `invalid_request`
@@ -230,6 +245,8 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 | `ROOM_IDLE_UNLOAD` | `2m` |
 | `MAX_CLIENTS_PER_ROOM` | `100` |
 | `AUTOPLAY_TARGET` | `10` (songs kept queued by autoplay radio) |
+| `AUTOPLAY_SOURCE` | `auto` (the connected account's picks via `/foryou`, else song radio) or `radio` |
+| `COHOST_NICKNAME` | empty (off). A guest joining with this nickname becomes co-host (full host powers, shown as "Host"). Keep it out of git |
 | `CATALOG_ENFORCE` | `true`. `add_song` only accepts YouTube Music songs the server returned from search or radio. The e2e stack sets it to `0` for its fake-ID test |
 | `STATIC_DIR` | empty (API only). Party mode: path to `frontend/dist`. Served with an SPA fallback; `assets/*` is cached immutable |
 | `PUBLIC_URL` | empty. Party mode: the quick-tunnel URL, exposed via `GET /api/config` for the QR code |
@@ -311,7 +328,7 @@ Each service's commands are filled in as that phase lands.
 | backend | `cd backend && go build ./...` · docker: `docker build -t democrajam-backend backend` | `docker run -d --name dj-mongo-test -p 27018:27017 mongo:8` then `cd backend && MONGO_TEST_URI=mongodb://localhost:27018 go test -race ./... && go vet ./...` (without `MONGO_TEST_URI` the Mongo tests skip; **never point it at Atlas**) | `cd backend && go run ./cmd/server` (uses `backend/.env`); local DB: `MONGO_URI=mongodb://localhost:27018 go run ./cmd/server` |
 | wsclient (dev) | `cd backend && go build ./cmd/wsclient` | — | `go run ./cmd/wsclient -url ws://localhost:8080/ws -room CODE [-host TOKEN] -nick ann`. Then type `find <query>`, `vote <n>`, `pop`, `skip`, `error`, `pause`, `lock`, `close`, `ban <publicId>`, or raw JSON |
 | frontend | `cd frontend && npm run build` (= `tsc -b && vite build`) | `npm run lint` (oxlint) · `npm test` (vitest) | `npm run dev` (proxies `/api` and `/ws` to `VITE_BACKEND_URL`) |
-| **e2e (Host + Guest + Layout)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (49 checks):** the volume slider at 0 mutes, vote order, **vote-first priority (imports at 0 votes with the host's vote locked, a guest vote lifts an import, an upvoted autoplay song passes 0-vote imports and loses its dim)**, inline controls, people panel, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (49 checks)**, the slider at 0 mutes a guest player, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party, the moderator's inline controls. **Layout (17 checks):** the Host at 1050×900 (Now Playing + every control on the left without scrolling, the queue over the people list on the right, hiding people grows the queue, no horizontal scroll) and 1920×1080, guests at 1440×900 (two columns, a screen-tall right column, hiding people grows the queue) and 390×844 (stacked), and clean stream. Screenshots in `frontend/e2e/artifacts/` | — |
+| **e2e (Host + Guest + Layout)** | — | `./scripts/e2e.sh [name-filter]` (or `cd frontend && npm run e2e`). It starts the stack on a throwaway Mongo with **its own ports** (15173/18080/18001/27029), runs every `frontend/e2e/*.e2e.mjs` in headless Chromium, and tears everything down. **Host (50 checks):** the volume slider at 0 mutes, a song link imports that song's mix, vote order, **vote-first priority (imports at 0 votes with the host's vote locked, a guest vote lifts an import, an upvoted autoplay song passes 0-vote imports and loses its dim)**, inline controls, people panel, Start party, natural song end (ENDED) → next, autoplay refill, unplayable skip + adder notified, lock, pause, clean mode, refresh resume, end party, **drag to pin (holds against a new real request), unpin, host add via drawer (Host pick), songs-per-person limit**. **Guest (54 checks)**, the secret co-host name (full controls, shown as Host, secret never displayed, a near-miss name gets nothing), the slider at 0 mutes a guest player, with two phone viewports, a desktop guest and a CLI guest: join with a nickname, real search and add, add-as-upvote, **simultaneous votes and un-votes converge**, no default limit, host limit 2 blocks and ∞ restores, Host pick and Pinned badges, lock (adds blocked, votes allowed), host-away banner, rename, two-column desktop, ban, end party, the moderator's inline controls. **Layout (17 checks):** the Host at 1050×900 (Now Playing + every control on the left without scrolling, the queue over the people list on the right, hiding people grows the queue, no horizontal scroll) and 1920×1080, guests at 1440×900 (two columns, a screen-tall right column, hiding people grows the queue) and 390×844 (stacked), and clean stream. Screenshots in `frontend/e2e/artifacts/` | — |
 | **party (real use)** | — | — | `./scripts/party.sh [--no-tunnel] [--no-open] [--reset-data]`. It builds, starts Mongo (persistent volume `democrajam-mongo`) and search on 127.0.0.1, starts the **Cloudflare quick tunnel**, then the backend serving the built SPA on **:8090** with `PUBLIC_URL`/`ALLOWED_ORIGINS` set from the tunnel URL. Logs go to `.party/` (gitignored). Ctrl-C stops everything |
 | **whole stack** | — | — | `./scripts/dev.sh` (search container + backend using `backend/.env` + Vite on :5173; ports overridable: `BACKEND_PORT=8090 ./scripts/dev.sh` if 8080 is taken). `DJ_LOCAL_MONGO=1 ./scripts/dev.sh` uses a throwaway Mongo instead of Atlas. Ctrl-C stops everything |
 
@@ -328,9 +345,12 @@ Each service's commands are filled in as that phase lands.
 | 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 | 8 | **Single room + listen-along**: no codes, auto-start, guests play on their own device in sync, local volume, YouTube Music catalog, 10-song autoplay buffer, QR toggle | ✅ |
 | 9 | **Roles + host tools**: moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, Copy public link | ✅ |
+| 11 | **Mix import + personal autoplay + co-host**: song links import that song's mix; autoplay from the connected YouTube Music account; secret co-host nickname | ✅ |
 | 10 | **Vote-first queue + redesign**: votes → tier → fairness → time; imports at 0 votes (the importer can't vote them); PC-first dark glass UI (now a two-column split: Now Playing + controls | queue + collapsible people) | ✅ |
 
-**Status:** Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports the importer can't vote, PC-first glass redesign; since then a two-column split with inline controls and a collapsible people list, and the slider at 0 mutes). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
+**Status:** Phases 0–11 done (Phase 11 = song-link mix import, account-personalized autoplay via `connect-ytmusic.sh`, secret co-host nickname).
+
+Earlier: Phases 0–10 done (Phase 10 = vote-first sort, 0-vote imports the importer can't vote, PC-first glass redesign; since then a two-column split with inline controls and a collapsible people list, and the slider at 0 mutes). A check-up on 2026-11-14 pinned the Go toolchain to 1.26.11 (clears the standard-library findings from `govulncheck`), added `BIND_ADDR` / `HOST_ONLY_ROOMS` and security headers, and removed the unused `deploy/` folder.
 
 **Maintenance checks:** `cd backend && go run golang.org/x/vuln/cmd/govulncheck@latest ./...`, `cd frontend && npm audit --omit=dev`, `search-service/.venv/bin/pip-audit -r search-service/requirements.txt`.
 

@@ -36,6 +36,12 @@ type Config struct {
 	MaxClientsPerRoom int
 	AutoplayTarget    int
 	CatalogEnforce    bool // add_song only accepts songs the server got from YouTube Music
+	// AutoplaySource: "auto" (the connected YouTube Music account's picks, else song radio) or
+	// "radio" (always the current song's radio).
+	AutoplaySource string
+	// CohostNickname: a guest who joins with this nickname gets full host powers (shown as "Host").
+	// Empty disables it. Keep it out of git (party.local.env / .env).
+	CohostNickname string
 }
 
 // Load reads configuration from the environment. MONGO_URI is required.
@@ -62,6 +68,11 @@ func Load() (Config, error) {
 		MaxClientsPerRoom: integer("MAX_CLIENTS_PER_ROOM", 100, &errs),
 		AutoplayTarget:    integer("AUTOPLAY_TARGET", 10, &errs),
 		CatalogEnforce:    boolean("CATALOG_ENFORCE", true),
+		AutoplaySource:    strings.ToLower(str("AUTOPLAY_SOURCE", "auto")),
+		CohostNickname:    strings.TrimSpace(os.Getenv("COHOST_NICKNAME")),
+	}
+	if c.AutoplaySource != "auto" && c.AutoplaySource != "radio" {
+		errs = append(errs, errors.New(`AUTOPLAY_SOURCE must be "auto" or "radio"`))
 	}
 	if c.MongoURI == "" {
 		errs = append(errs, errors.New("MONGO_URI is required"))

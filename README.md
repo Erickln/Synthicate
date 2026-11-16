@@ -35,7 +35,7 @@ Notes:
 - Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` clean stream (hides the toolbar, controls and buttons).
 - **Queue order:** most votes first. On a tie, requests and imports come before autoplay picks, then whoever has had fewer songs played, then the oldest. Autoplay picks look dimmed until someone votes for one, and an upvoted pick can pass unvoted requests. Songs the host drags stay pinned to their slot.
 - **Moderators:** in the people list, click **Make moderator** next to a friend. They get moderator controls under Now Playing to skip, pause, restart, lock and set songs per person, plus reorder, remove and ban from the queue. They can't end the party, clear the queue, change the video setting, import playlists or promote others.
-- **Playlist import:** in the controls, paste a public YouTube Music playlist link to append its tracks (up to 200). Imported songs start with **0 votes** and you can't vote for them yourself, so friends' requests stay ahead until someone votes an import up. Auto-generated YouTube Music mixes need a signed-in account and can't be imported.
+- **Playlist import:** in the controls, paste a playlist link, **or a song link** (`music.youtube.com/watch?v=…`) to import that song's mix (up to 50 songs). A playlist adds up to 200 tracks. Imported songs start with **0 votes** and you can't vote for them yourself, so friends' requests stay ahead until someone votes an import up. Auto-generated playlists (`RDCLAK…`) only import with your account connected (see below).
 - **Copy public link** puts the friends' link on your clipboard. **Accept music videos** decides whether official music videos (not just songs) can be queued.
 - Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 
@@ -53,3 +53,24 @@ CI (GitHub Actions) runs the Go, Python and frontend test suites on every push. 
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Autoplay from your own YouTube Music account
+By default autoplay plays YouTube Music's radio for the current song, so one guest's request steers the music. Connect your account once and autoplay follows **your** taste instead (your "Mixed for you" mixes and your liked songs):
+
+```bash
+./scripts/connect-ytmusic.sh          # follow the on-screen steps (about 2 minutes)
+./scripts/party.sh                    # restart the party: "YouTube Music account connected"
+./scripts/connect-ytmusic.sh --remove # disconnect
+```
+
+The script saves your browser's YouTube Music request headers to `search-service/.auth/browser.json`. They work like a login cookie, so the file is gitignored and only read on your PC. **Paste them only into that terminal, never into a chat.** If the login expires, autoplay quietly goes back to song radio; run the script again.
+
+## Secret co-host name
+Put a secret nickname in `party.local.env` (gitignored; copy `party.env.example`):
+
+```bash
+COHOST_NICKNAME=your-secret-name
+```
+
+Anyone who joins with that nickname gets **full host controls** on their own device: skip, pause, restart, lock, clear queue, music videos, import, promote moderators and end the party. Others see them as **Host** (Co-host badge), never the secret name. Anyone who learns the name gets control, so keep it private.
+

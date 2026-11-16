@@ -64,7 +64,7 @@ export type ClientMessageType = keyof ClientPayloads
 
 // ---- Server -> client ----
 
-export type Role = 'host' | 'moderator' | 'guest'
+export type Role = 'host' | 'cohost' | 'moderator' | 'guest'
 
 export interface RosterUser {
   publicId: string

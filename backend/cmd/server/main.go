@@ -71,8 +71,13 @@ func run() error {
 		hubOpts.Catalog = searchClient
 	}
 	hubOpts.Importer = searchClient
+	if cfg.AutoplaySource == "auto" {
+		hubOpts.ForYou = searchClient // used only while a YouTube Music account is connected
+	}
+	hubOpts.CohostNickname = cfg.CohostNickname
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
+	logger.Info("autoplay", "source", cfg.AutoplaySource, "cohostName", cfg.CohostNickname != "")
 	var static http.Handler
 	if cfg.StaticDir != "" {
 		if static, err = api.StaticHandler(cfg.StaticDir); err != nil {

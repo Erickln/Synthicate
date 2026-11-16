@@ -42,6 +42,7 @@ type Client struct {
 	// accepting it (isHost, publicID). Read-only afterwards.
 	guestID  string
 	nickname string
+	cohost   bool // joined with the co-host nickname (set by the actor at join)
 	publicID string
 	isHost   bool
 

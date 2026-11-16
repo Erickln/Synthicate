@@ -5,7 +5,10 @@ Internal only: called by the Go backend, never by browsers.
 
 import asyncio
 import logging
+import os
+import random
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, TypeVar
@@ -48,8 +51,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     app.state.ytm = YTMusic(language=settings.ytm_language)
-    logger.info("search service started (language=%s)", settings.ytm_language)
+    app.state.ytm_auth = load_account(settings)
+    logger.info(
+        "search service started (language=%s, account=%s)",
+        settings.ytm_language,
+        "connected" if app.state.ytm_auth else "none",
+    )
     yield
+
+
+def load_account(settings: Settings) -> YTMusic | None:
+    """The signed-in client, if a YouTube Music headers file is configured and readable."""
+    path = settings.ytm_auth_file.strip()
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        logger.warning("YTM_AUTH_FILE %s not found: running without an account", path)
+        return None
+    try:
+        return YTMusic(auth=path, language=settings.ytm_language)
+    except Exception:  # bad or expired file: never block startup
+        logger.exception("couldn't load the YouTube Music account: running without it")
+        return None
 
 
 app = FastAPI(title="DemocraJam search service", version="1.0.0", lifespan=lifespan)
@@ -84,7 +107,12 @@ def get_ytm(request: Request) -> YTMusic:
     return request.app.state.ytm
 
 
+def get_ytm_auth(request: Request) -> YTMusic | None:
+    return getattr(request.app.state, "ytm_auth", None)
+
+
 YTMDep = Annotated[YTMusic, Depends(get_ytm)]
+YTMAuthDep = Annotated[YTMusic | None, Depends(get_ytm_auth)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
@@ -101,9 +129,27 @@ async def call_upstream(fn: Callable[[], T], settings: Settings, what: str, time
         raise ApiError(502, "upstream_error", "YouTube Music request failed") from exc
 
 
+async def call_preferring_account(
+    auth: YTMusic | None,
+    anon: YTMusic,
+    fn: Callable[[YTMusic], T],
+    settings: Settings,
+    what: str,
+    timeout: float | None = None,
+) -> T:
+    """Use the signed-in client when there is one (personalized results); if it fails (e.g. the
+    login expired), fall back to the anonymous client so the party keeps working."""
+    if auth is not None:
+        try:
+            return await call_upstream(lambda: fn(auth), settings, f"{what} (account)", timeout)
+        except ApiError as err:
+            logger.warning("%s with the account failed (%s): retrying without it", what, err.code)
+    return await call_upstream(lambda: fn(anon), settings, what, timeout)
+
+
 @app.get("/health", response_model=HealthBody)
-async def health() -> HealthBody:
-    return HealthBody(status="ok")
+async def health(auth: YTMAuthDep) -> HealthBody:
+    return HealthBody(status="ok", personalized=auth is not None)
 
 
 @app.get("/search", response_model=list[Song], responses=ERROR_RESPONSES)
@@ -144,6 +190,7 @@ async def search(
 @app.get("/radio", response_model=list[Song], responses=ERROR_RESPONSES)
 async def radio(
     ytm: YTMDep,
+    auth: YTMAuthDep,
     settings: SettingsDep,
     video_id: Annotated[str, Query(alias="videoId")] = "",
     limit: Annotated[int | None, Query(ge=1, le=MAX_LIMIT)] = None,
@@ -154,8 +201,8 @@ async def radio(
     n = limit or settings.radio_default_limit
 
     # Ask for one extra because the seed track usually comes back first and is excluded.
-    raw = await call_upstream(
-        lambda: ytm.get_watch_playlist(videoId=vid, radio=True, limit=n + 1), settings, "radio"
+    raw = await call_preferring_account(
+        auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, radio=True, limit=n + 1), settings, "radio"
     )
     tracks = raw.get("tracks", []) if isinstance(raw, dict) else []
     return normalize(tracks, max_seconds=settings.max_duration_seconds, limit=n, exclude={vid})
@@ -168,6 +215,7 @@ MAX_PLAYLIST = 500
 @app.get("/playlist", response_model=PlaylistBody, responses={**ERROR_RESPONSES, 404: {"model": ErrorBody}})
 async def playlist(
     ytm: YTMDep,
+    auth: YTMAuthDep,
     settings: SettingsDep,
     playlist_id: Annotated[str, Query(alias="id")] = "",
     limit: Annotated[int, Query(ge=1, le=MAX_PLAYLIST)] = 200,
@@ -179,8 +227,8 @@ async def playlist(
     if not PLAYLIST_ID_RE.match(pid):
         raise ApiError(400, "invalid_playlist", "query parameter 'id' must be a YouTube Music playlist ID")
     try:
-        raw = await call_upstream(
-            lambda: ytm.get_playlist(pid, limit=limit), settings, "playlist", timeout=settings.search_timeout_seconds * 2
+        raw = await call_preferring_account(
+            auth, ytm, lambda y: y.get_playlist(pid, limit=limit), settings, "playlist", timeout=settings.search_timeout_seconds * 2
         )
     except ApiError as err:
         if err.code == "upstream_error":
@@ -193,3 +241,125 @@ async def playlist(
     tracks = [t for t in (raw.get("tracks") or []) if isinstance(t, dict) and t.get("isAvailable", True) is not False]
     songs = normalize(tracks, max_seconds=settings.max_duration_seconds, limit=limit)
     return PlaylistBody(title=str(raw.get("title") or "Playlist"), songs=songs, total=len(raw.get("tracks") or []))
+
+
+MAX_MIX = 100
+
+
+@app.get("/mix", response_model=PlaylistBody, responses={**ERROR_RESPONSES, 404: {"model": ErrorBody}})
+async def mix(
+    ytm: YTMDep,
+    auth: YTMAuthDep,
+    settings: SettingsDep,
+    video_id: Annotated[str, Query(alias="videoId")] = "",
+    limit: Annotated[int, Query(ge=1, le=MAX_MIX)] = 50,
+) -> PlaylistBody:
+    """The YouTube Music mix ("radio") of one song, the song itself first: what a
+    music.youtube.com/watch?v=… link plays. Same filtering as playlists."""
+    vid = video_id.strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ApiError(400, "invalid_video_id", "query parameter 'videoId' must be an 11-character YouTube ID")
+    try:
+        raw = await call_preferring_account(
+            auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, radio=True, limit=limit), settings, "mix",
+            timeout=settings.search_timeout_seconds * 2,
+        )
+    except ApiError as err:
+        if err.code == "upstream_error":
+            raise ApiError(404, "mix_unavailable", "Couldn't build a mix from that song") from err
+        raise
+    tracks = [t for t in (raw.get("tracks") or []) if isinstance(t, dict)] if isinstance(raw, dict) else []
+    seed = next((t for t in tracks if t.get("videoId") == vid), tracks[0] if tracks else {})
+    tracks.sort(key=lambda t: t.get("videoId") != vid)  # the song itself first (stable for the rest)
+    songs = normalize(tracks, max_seconds=settings.max_duration_seconds, limit=limit)
+    title = str(seed.get("title") or "this song")
+    return PlaylistBody(title=f"Mix – {title}", songs=songs, total=len(tracks))
+
+
+# --- Personalized autoplay ("For you"), only with a connected account -----------------------
+
+MIX_IDS_TTL = 3600.0
+_mix_ids_cache: dict[str, Any] = {"at": 0.0, "ids": []}
+
+
+def home_mix_ids(home: Any) -> list[str]:
+    """Playlist IDs of the account's "Mixed for you" mixes on the YouTube Music home page,
+    My Supermix first. Falls back to any personal mix (RDTMAK…) found on the page."""
+    sections = home if isinstance(home, list) else []
+    preferred: list[tuple[int, str]] = []
+    fallback: list[str] = []
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        mixed = "mixed for you" in str(section.get("title") or "").lower()
+        for item in section.get("contents") or []:
+            if not isinstance(item, dict) or not isinstance(item.get("playlistId"), str):
+                continue
+            pid = item["playlistId"]
+            if mixed:
+                rank = 0 if "supermix" in str(item.get("title") or "").lower() else 1
+                preferred.append((rank, pid))
+            elif pid.startswith("RDTMAK"):
+                fallback.append(pid)
+    ids = [pid for _, pid in sorted(preferred, key=lambda x: x[0])] or fallback
+    return list(dict.fromkeys(ids))
+
+
+async def cached_mix_ids(auth: YTMusic, settings: Settings) -> list[str]:
+    now = time.monotonic()
+    if _mix_ids_cache["ids"] and now - _mix_ids_cache["at"] < MIX_IDS_TTL:
+        return list(_mix_ids_cache["ids"])
+    home = await call_upstream(lambda: auth.get_home(limit=6), settings, "home", timeout=settings.search_timeout_seconds * 2)
+    ids = home_mix_ids(home)
+    if ids:
+        _mix_ids_cache.update(at=now, ids=ids)
+    return ids
+
+
+@app.get("/foryou", response_model=list[Song], responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
+async def for_you(
+    auth: YTMAuthDep,
+    settings: SettingsDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 25,
+) -> list[Song]:
+    """Tracks picked for the connected account: its "Mixed for you" mixes (My Supermix first),
+    personalized radio from one of its liked songs, and a few liked songs. Shuffled."""
+    if auth is None:
+        raise ApiError(409, "not_connected", "no YouTube Music account is connected")
+    n = limit
+    try:
+        mix_ids = await cached_mix_ids(auth, settings)
+    except ApiError:
+        mix_ids = []
+    calls = [
+        call_upstream(lambda pid=pid: auth.get_watch_playlist(playlistId=pid, limit=n), settings, "foryou mix")
+        for pid in mix_ids[:2]
+    ]
+    calls.append(call_upstream(lambda: auth.get_liked_songs(limit=100), settings, "liked songs"))
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    *mixes, liked_raw = results
+    liked = [] if isinstance(liked_raw, BaseException) else [t for t in (liked_raw or {}).get("tracks") or [] if isinstance(t, dict)]
+
+    radio_tracks: list[Any] = []
+    seeds = [t["videoId"] for t in liked if isinstance(t.get("videoId"), str) and VIDEO_ID_RE.match(t["videoId"])]
+    if seeds:
+        seed = random.choice(seeds)
+        try:
+            raw = await call_upstream(
+                lambda: auth.get_watch_playlist(videoId=seed, radio=True, limit=n), settings, "foryou radio"
+            )
+            radio_tracks = (raw or {}).get("tracks") or [] if isinstance(raw, dict) else []
+        except ApiError:
+            pass
+
+    if all(isinstance(m, BaseException) for m in mixes) and isinstance(liked_raw, BaseException):
+        raise ApiError(502, "upstream_error", "YouTube Music request failed")
+
+    pool: list[Any] = []
+    for m in mixes:
+        if not isinstance(m, BaseException) and isinstance(m, dict):
+            pool.extend(m.get("tracks") or [])
+    pool.extend(radio_tracks)
+    pool.extend(random.sample(liked, min(len(liked), max(1, n // 4))) if liked else [])
+    random.shuffle(pool)
+    return normalize(pool, max_seconds=settings.max_duration_seconds, limit=n)

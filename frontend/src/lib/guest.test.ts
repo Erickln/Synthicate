@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addBlockReason, myPendingCount, normalizeQuery, songStatus } from './guest'
+import { addBlockReason, myPendingCount, normalizeQuery, powersOf, protectedIds, songStatus } from './guest'
 import { item } from './testData'
 
 describe('songStatus', () => {
@@ -39,5 +39,25 @@ describe('addBlockReason', () => {
 describe('normalizeQuery', () => {
   it('trims and collapses whitespace', () => {
     expect(normalizeQuery('  daft   punk ')).toBe('daft punk')
+  })
+})
+
+describe('powersOf / protectedIds', () => {
+  it('gives the co-host host powers', () => {
+    expect(powersOf('cohost')).toBe('host')
+    expect(powersOf('host')).toBe('host')
+    expect(powersOf('moderator')).toBe('moderator')
+    expect(powersOf('guest')).toBe('none')
+    expect(powersOf(null)).toBe('none')
+  })
+  it('lets the (co-)host ban moderators but not other hosts; moderators ban no staff', () => {
+    const roster = [
+      { publicId: 'h', role: 'host' },
+      { publicId: 'c', role: 'cohost' },
+      { publicId: 'm', role: 'moderator' },
+      { publicId: 'g', role: 'guest' },
+    ]
+    expect([...protectedIds(roster, 'host')].sort()).toEqual(['c', 'h'])
+    expect([...protectedIds(roster, 'moderator')].sort()).toEqual(['c', 'h', 'm'])
   })
 })

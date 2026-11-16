@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,7 +32,18 @@ type Catalog interface {
 // Importer reads a public YouTube Music playlist (implemented by search.Client).
 type Importer interface {
 	Playlist(ctx context.Context, playlistID string, limit int) (title string, songs []room.Song, total int, err error)
+	// Mix is one song's YouTube Music mix (what a watch?v= link plays), the song first.
+	Mix(ctx context.Context, videoID string, limit int) (title string, songs []room.Song, total int, err error)
 }
+
+// ForYou returns tracks picked for the connected YouTube Music account (implemented by
+// search.Client). Errors with code "not_connected" when no account is connected.
+type ForYou interface {
+	ForYou(ctx context.Context, limit int) ([]room.Song, error)
+}
+
+// MixLimit caps how many tracks a song-link (mix) import requests.
+const MixLimit = 50
 
 // ImportLimit caps how many tracks one playlist import adds.
 const ImportLimit = 200
@@ -51,10 +63,13 @@ type Options struct {
 	ExpiryCheck    time.Duration // how often a loaded room checks its own expiry
 	RefillBackoff  time.Duration // wait after a failed/empty radio refill before retrying
 	MaxClients     int
-	AutoplayTarget int      // keep about this many songs queued: autoplay radio tops the queue up to it
-	Catalog        Catalog  // if set, add_song only accepts songs the server got from YouTube Music
-	Importer       Importer // reads public YouTube Music playlists for host imports
-	AllowedOrigins []string // empty: Origin host must equal the request Host
+	AutoplayTarget int           // keep about this many songs queued: autoplay radio tops the queue up to it
+	Catalog        Catalog       // if set, add_song only accepts songs the server got from YouTube Music
+	Importer       Importer      // reads public YouTube Music playlists for host imports
+	ForYou         ForYou        // if set, autoplay prefers the connected account's picks over song radio
+	ForYouRetry    time.Duration // after "not_connected", wait this long before asking ForYou again
+	CohostNickname string        // joining with this nickname grants full host powers ("" = off)
+	AllowedOrigins []string      // empty: Origin host must equal the request Host
 	Logger         *slog.Logger
 	Now            func() time.Time
 	NewID          func() string
@@ -63,6 +78,9 @@ type Options struct {
 func (o *Options) defaults() {
 	if o.RoomTTL <= 0 {
 		o.RoomTTL = 12 * time.Hour
+	}
+	if o.ForYouRetry <= 0 {
+		o.ForYouRetry = 10 * time.Minute
 	}
 	if o.HostGrace <= 0 {
 		o.HostGrace = 3 * time.Second
@@ -106,6 +124,9 @@ type Hub struct {
 	opts     Options
 	log      *slog.Logger
 	upgrader websocket.Upgrader
+
+	// forYouOffUntil (unix ns): no account connected; use song radio until then.
+	forYouOffUntil atomic.Int64
 
 	mu     sync.Mutex
 	rooms  map[string]*RoomHub

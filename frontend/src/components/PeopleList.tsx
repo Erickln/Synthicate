@@ -52,8 +52,9 @@ export function PeoplePanel({
                 {u.publicId === myPublicId && <span className="ml-1 text-xs text-muted">({t.host.you})</span>}
               </span>
               {u.role === 'host' && <RoleBadge tone="accent">{t.host.roleHost}</RoleBadge>}
+              {u.role === 'cohost' && <RoleBadge tone="accent">{t.host.roleCohost}</RoleBadge>}
               {u.role === 'moderator' && <RoleBadge tone="warn">{t.host.roleMod}</RoleBadge>}
-              {canManage && u.role !== 'host' && onSetModerator && (
+              {canManage && u.role !== 'host' && u.role !== 'cohost' && u.publicId !== myPublicId && onSetModerator && (
                 <button
                   onClick={() => onSetModerator(u, u.role !== 'moderator')}
                   className="shrink-0 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/15"
@@ -71,7 +72,7 @@ export function PeoplePanel({
 }
 
 function Avatar({ name, role }: { name: string; role: RosterUser['role'] }) {
-  const tone = role === 'host' ? 'bg-accent-grad text-white' : role === 'moderator' ? 'bg-warn/25 text-warn' : 'bg-white/10 text-ink'
+  const tone = role === 'host' || role === 'cohost' ? 'bg-accent-grad text-white' : role === 'moderator' ? 'bg-warn/25 text-warn' : 'bg-white/10 text-ink'
   return <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold uppercase ${tone}`}>{name.trim().charAt(0) || '?'}</span>
 }
 

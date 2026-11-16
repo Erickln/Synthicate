@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Connect your YouTube Music account so autoplay follows YOUR taste (your mixes, your likes)
+# instead of the radio of whatever a guest requested. One time, about 2 minutes.
+#
+#   ./scripts/connect-ytmusic.sh            # connect (or reconnect after signing out)
+#   ./scripts/connect-ytmusic.sh --remove   # disconnect (deletes the saved login)
+#
+# It saves search-service/.auth/browser.json: your browser's request headers, which act like a
+# login cookie for YouTube Music. That file is gitignored and only ever read by the search
+# service on this PC. Never paste those headers into a chat or commit them.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+AUTH_DIR="$ROOT/search-service/.auth"
+AUTH_FILE="$AUTH_DIR/browser.json"
+c_pink=$'\033[1;35m' c_green=$'\033[1;32m' c_bold=$'\033[1m' c_off=$'\033[0m'
+log() { printf '%s[ytmusic]%s %s\n' "$c_pink" "$c_off" "$*"; }
+
+if [[ "${1:-}" == "--remove" ]]; then
+  rm -f "$AUTH_FILE"
+  log "disconnected. Autoplay uses song radio again (restart the party)."
+  exit 0
+fi
+
+command -v docker >/dev/null 2>&1 || { echo "Docker is required." >&2; exit 1; }
+mkdir -p "$AUTH_DIR"
+chmod 700 "$AUTH_DIR"
+log "building the search-service image…"
+docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
+
+cat <<EOF
+
+${c_bold}Copy your YouTube Music request headers:${c_off}
+  1. In Chrome, open ${c_bold}https://music.youtube.com${c_off} signed in to YOUR account.
+  2. Press ${c_bold}F12${c_off} → ${c_bold}Network${c_off} tab. Type ${c_bold}browse${c_off} in the filter box.
+  3. Click ${c_bold}Library${c_off} (or Home) in YouTube Music so a request named "browse" appears.
+  4. Click it → ${c_bold}Headers${c_off} → scroll to ${c_bold}Request Headers${c_off}. Select everything in that
+     section (from ":authority" / "accept" down to the last line) and copy it.
+  5. Paste it below${c_bold} (here in this terminal only)${c_off}, press Enter, then ${c_bold}Ctrl-D${c_off}.
+
+EOF
+
+docker run -it --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" democrajam-search \
+  ytmusicapi browser --file /auth/browser.json
+chmod 600 "$AUTH_FILE"
+
+log "checking the login…"
+if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth:ro" democrajam-search python -c '
+from ytmusicapi import YTMusic
+y = YTMusic("/auth/browser.json")
+liked = y.get_liked_songs(limit=5).get("tracks") or []
+print(f"signed in: {len(liked)}+ liked songs visible")
+'; then
+  printf '%s[ytmusic]%s %sconnected.%s Restart the party (./scripts/party.sh): autoplay now follows your account.\n' "$c_pink" "$c_off" "$c_green" "$c_off"
+else
+  rm -f "$AUTH_FILE"
+  log "that didn't work (wrong or incomplete headers?). Nothing was saved; run this again."
+  exit 1
+fi

@@ -29,3 +29,14 @@ export function addBlockReason(locked: boolean, pending: number, limit: number):
 
 export const MIN_QUERY = 2
 export const normalizeQuery = (q: string): string => q.trim().replace(/\s+/g, ' ')
+
+/** What a role may do from the guest page: the co-host gets host powers (minus the player and QR). */
+export type Powers = 'host' | 'moderator' | 'none'
+export const powersOf = (role: string | null): Powers =>
+  role === 'host' || role === 'cohost' ? 'host' : role === 'moderator' ? 'moderator' : 'none'
+
+/** Public IDs this viewer may not ban: moderators can't ban any staff; the (co-)host can ban moderators. */
+export function protectedIds(roster: { publicId: string; role: string }[], powers: Powers): Set<string> {
+  const staff = powers === 'host' ? ['host', 'cohost'] : ['host', 'cohost', 'moderator']
+  return new Set(roster.filter((u) => staff.includes(u.role)).map((u) => u.publicId))
+}

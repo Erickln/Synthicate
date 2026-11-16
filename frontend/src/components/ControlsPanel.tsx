@@ -20,11 +20,12 @@ export interface CommonControlProps {
 /** Host-only controls; moderators never get these (the server rejects them too). */
 export interface HostControlProps {
   acceptVideos: boolean
-  showQr: boolean
+  /** The QR card only exists on the host PC's screen: omit these for the co-host. */
+  showQr?: boolean
   onClearQueue: () => void
   onAcceptVideos: (accept: boolean) => void
   onImport: (url: string) => boolean
-  onToggleQr: () => void
+  onToggleQr?: () => void
   onCopyUrl: () => void
   onEnd: () => void
 }
@@ -33,7 +34,7 @@ export interface HostControlProps {
  * Host & moderator controls, inline under Now Playing (left column). Compact grid so it fits under
  * the player in the host's half-width window. Host buttons use `ctl-*` test ids, moderators `mod-*`.
  */
-export function ControlsPanel({ host, ...c }: CommonControlProps & { host?: HostControlProps }) {
+export function ControlsPanel({ host, title, ...c }: CommonControlProps & { host?: HostControlProps; title?: string }) {
   const id = (name: string) => `${host ? 'ctl' : 'mod'}-${name}`
   const [playlistUrl, setPlaylistUrl] = useState('')
   const importPlaylist = (e: FormEvent) => {
@@ -46,7 +47,7 @@ export function ControlsPanel({ host, ...c }: CommonControlProps & { host?: Host
     <section className="glass flex flex-col gap-3 rounded-3xl p-4" data-testid="controls-panel" data-role={host ? 'host' : 'moderator'}>
       <h2 className="flex items-center gap-2 px-1 text-xs font-bold uppercase tracking-[0.25em] text-muted">
         <SlidersIcon className="h-4 w-4 text-accent-2" />
-        {host ? t.admin.title : t.admin.modTitle}
+        {title ?? (host ? t.admin.title : t.admin.modTitle)}
       </h2>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -69,9 +70,11 @@ export function ControlsPanel({ host, ...c }: CommonControlProps & { host?: Host
             <Btn testid="ctl-clear" disabled={c.disabled} onClick={host.onClearQueue} danger>
               <CloseIcon className="h-4 w-4" /> {t.admin.clearShort}
             </Btn>
-            <Btn testid="ctl-qr" onClick={host.onToggleQr} active={host.showQr}>
-              <QrIcon className="h-4 w-4" /> {host.showQr ? t.host.hideQr : t.host.showQr}
-            </Btn>
+            {host.onToggleQr && (
+              <Btn testid="ctl-qr" onClick={host.onToggleQr} active={host.showQr}>
+                <QrIcon className="h-4 w-4" /> {host.showQr ? t.host.hideQr : t.host.showQr}
+              </Btn>
+            )}
             <Btn testid="ctl-copy-url" onClick={host.onCopyUrl}>
               <CopyIcon className="h-4 w-4" /> {t.admin.copyShort}
             </Btn>

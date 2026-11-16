@@ -25,3 +25,7 @@ dist/
 
 # party.sh logs
 .party/
+
+# Local-only secrets: YouTube Music login (connect-ytmusic.sh), party settings (co-host name)
+search-service/.auth/
+party.local.env

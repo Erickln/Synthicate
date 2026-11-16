@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     max_duration_seconds: int = 600
     ytm_language: str = "en"
     log_level: str = "info"
+    # Optional YouTube Music sign-in (browser headers file from `ytmusicapi browser`, made by
+    # scripts/connect-ytmusic.sh). Enables personalized radio, /foryou and private playlists.
+    ytm_auth_file: str = ""
 
 
 @lru_cache

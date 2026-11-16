@@ -1138,13 +1138,19 @@ func TestPermissionMatrix(t *testing.T) {
 	hostOnly := map[string]any{
 		TypeHostCloseRoom: struct{}{}, TypeHostSetMod: SetModPayload{PublicID: g.publicID, Moderator: true},
 		TypeHostClearQueue: struct{}{}, TypeHostVideos: VideosPayload{Accept: false}, TypeHostImport: ImportPayload{URL: "PL1234567890abc"},
-		TypeHostPopNext: CurrentItemPayload{}, TypeSongError: SongErrorPayload{}, TypeHostPlayback: PlaybackPayload{},
 	}
 	for typ, payload := range hostOnly {
 		mod.send(typ, payload, "m-"+typ)
 		if p := mod.expectError(CodeNotAllowed); p.RequestID != "m-"+typ {
 			t.Errorf("%s: requestId %q", typ, p.RequestID)
 		}
+		g.send(typ, payload, "")
+		g.expectError(CodeNotHost)
+	}
+	// Player messages belong to the host's player alone.
+	for typ, payload := range map[string]any{TypeHostPopNext: CurrentItemPayload{}, TypeSongError: SongErrorPayload{}, TypeHostPlayback: PlaybackPayload{}} {
+		mod.send(typ, payload, "")
+		mod.expectError(CodeNotHost)
 		g.send(typ, payload, "")
 		g.expectError(CodeNotHost)
 	}
@@ -1275,6 +1281,13 @@ func (f fakeImporter) Playlist(context.Context, string, int) (string, []room.Son
 	return f.title, f.songs, f.total, f.err
 }
 
+func (f fakeImporter) Mix(_ context.Context, videoID string, _ int) (string, []room.Song, int, error) {
+	if f.err != nil {
+		return "", nil, 0, f.err
+	}
+	return "Mix – " + videoID, f.songs, f.total, nil
+}
+
 type publicErr struct{ msg string }
 
 func (p publicErr) Error() string         { return p.msg }
@@ -1325,22 +1338,189 @@ func TestImportPlaylist(t *testing.T) {
 	}
 }
 
-func TestParsePlaylistID(t *testing.T) {
-	good := map[string]string{
-		"https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i": "PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
-		"https://www.youtube.com/watch?v=abc&list=PLabcdefghij":                      "PLabcdefghij",
-		"https://music.youtube.com/browse/VLPLabcdefghij":                            "PLabcdefghij",
-		"  PLabcdefghij  ": "PLabcdefghij",
-		"VLPLabcdefghij":   "PLabcdefghij",
+func TestParseImportTarget(t *testing.T) {
+	type want struct{ kind, id string }
+	good := map[string]want{
+		"https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i": {ImportPlaylist, "PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i"},
+		"https://www.youtube.com/watch?v=abc&list=PLabcdefghij":                      {ImportPlaylist, "PLabcdefghij"},
+		"https://music.youtube.com/watch?v=8wO83R4vsXk&list=PLabcdefghij":            {ImportPlaylist, "PLabcdefghij"},
+		"https://music.youtube.com/browse/VLPLabcdefghij":                            {ImportPlaylist, "PLabcdefghij"},
+		"  PLabcdefghij  ": {ImportPlaylist, "PLabcdefghij"},
+		"VLPLabcdefghij":   {ImportPlaylist, "PLabcdefghij"},
+		// Song links: the mix of that song.
+		"https://music.youtube.com/watch?v=8wO83R4vsXk":                        {ImportMix, "8wO83R4vsXk"},
+		"https://music.youtube.com/watch?v=8wO83R4vsXk&list=RDAMVM8wO83R4vsXk": {ImportMix, "8wO83R4vsXk"},
+		"https://www.youtube.com/watch?v=8wO83R4vsXk&si=abc":                   {ImportMix, "8wO83R4vsXk"},
+		"https://youtu.be/8wO83R4vsXk?si=x":                                    {ImportMix, "8wO83R4vsXk"},
 	}
-	for in, want := range good {
-		if got, ok := ParsePlaylistID(in); !ok || got != want {
-			t.Errorf("ParsePlaylistID(%q) = %q %v, want %q", in, got, ok, want)
+	for in, w := range good {
+		if kind, id, ok := ParseImportTarget(in); !ok || kind != w.kind || id != w.id {
+			t.Errorf("ParseImportTarget(%q) = %q %q %v, want %v", in, kind, id, ok, w)
 		}
 	}
-	for _, bad := range []string{"", "short", "https://evil.example.com/playlist?list=PLabcdefghij", "https://music.youtube.com/watch?v=abc", "has spaces here!"} {
-		if _, ok := ParsePlaylistID(bad); ok {
-			t.Errorf("ParsePlaylistID(%q) accepted", bad)
+	for _, bad := range []string{"", "short", "https://evil.example.com/playlist?list=PLabcdefghij", "https://music.youtube.com/watch?v=abc", "https://music.youtube.com/explore", "has spaces here!"} {
+		if _, _, ok := ParseImportTarget(bad); ok {
+			t.Errorf("ParseImportTarget(%q) accepted", bad)
 		}
+	}
+}
+
+// --- Phase 11: personalized autoplay, mix import, co-host ---------------------------------------
+
+type fakeForYou struct {
+	mu    sync.Mutex
+	songs []room.Song
+	err   error
+	calls int
+}
+
+func (f *fakeForYou) ForYou(context.Context, int) ([]room.Song, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.songs, f.err
+}
+
+func (f *fakeForYou) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type codeErr string
+
+func (c codeErr) Error() string     { return string(c) }
+func (c codeErr) ErrorCode() string { return string(c) }
+
+// startPlaying: the host adds s1 and starts it. Returns the host and the playing item's ID.
+func startPlaying(t *testing.T, e *env) (*wsc, string) {
+	t.Helper()
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.expectQueue("s1", hasTitles("Song s1"))
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := h.expectNowPlaying("s1", func(p NowPlayingPayload) bool { return p.Item != nil })
+	return h, np.Item.ID
+}
+
+func TestAutoplayPrefersForYou(t *testing.T) {
+	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2")}}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 2 })
+	e.radio.songs = []room.Song{song("r1"), song("r2")}
+	h, _ := startPlaying(t, e)
+	q := h.expectQueue("for-you autoplay", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	if titles(q) != "Song f1,Song f2" || !q.Queue[0].IsAutoplay {
+		t.Fatalf("queue = %s", titles(q))
+	}
+	if len(e.radio.seedList()) != 0 {
+		t.Fatalf("song radio used while the account is connected: %v", e.radio.seedList())
+	}
+}
+
+func TestAutoplayFallsBackToRadio(t *testing.T) {
+	cases := map[string]*fakeForYou{
+		"not connected": {err: codeErr("not_connected")},
+		"error":         {err: errors.New("youtube down")},
+		"nothing new":   {songs: nil},
+	}
+	for name, fy := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 2 })
+			e.radio.songs = []room.Song{song("r1"), song("r2")}
+			h, _ := startPlaying(t, e)
+			q := h.expectQueue("radio fallback", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+			if titles(q) != "Song r1,Song r2" {
+				t.Fatalf("queue = %s", titles(q))
+			}
+			if fy.count() == 0 {
+				t.Fatal("ForYou never asked")
+			}
+		})
+	}
+	// "not connected" is remembered: later refills go straight to radio.
+	fy := &fakeForYou{err: codeErr("not_connected")}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 1 })
+	e.radio.songs = radioSongs("r", 6)
+	h, current := startPlaying(t, e)
+	h.expectQueue("first refill", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 })
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: current}, "")
+	eventually(t, "second radio refill", func() bool { return len(e.radio.seedList()) >= 2 })
+	if fy.count() != 1 {
+		t.Fatalf("ForYou asked %d times after not_connected", fy.count())
+	}
+}
+
+func TestImportMixFromSongLink(t *testing.T) {
+	songs := radioSongs("m", 4)
+	e := newEnv(t, func(o *Options) { o.Importer = fakeImporter{songs: songs, total: 6} })
+	h := e.host()
+	h.send(TypeHostImport, ImportPayload{URL: "https://music.youtube.com/watch?v=8wO83R4vsXk"}, "")
+	q := h.expectQueue("mix imported", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 4 })
+	var done ImportDonePayload
+	h.expectPayload(TypeImportDone, &done)
+	if done.Title != "Mix – 8wO83R4vsXk" || done.Added != 4 || done.Skipped != 2 {
+		t.Fatalf("summary = %+v", done)
+	}
+	if it := q.Queue[0]; !it.Imported || it.Votes != 0 || it.CanVote {
+		t.Fatalf("mix tracks import like playlists (0 votes, importer locked): %+v", it)
+	}
+}
+
+func TestCohostNickname(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.CohostNickname = "SecretName" })
+	h := e.host()
+	g := e.join("guest", "")
+	co := e.dialRaw("co")
+	co.send(TypeJoinRoom, JoinPayload{GuestID: "guest-co-00000", Nickname: "  secretname "}, "")
+	var jp JoinedPayload
+	co.expectPayload(TypeJoined, &jp)
+	co.publicID = jp.PublicID
+	if jp.Role != RoleCohost {
+		t.Fatalf("role = %q", jp.Role)
+	}
+	m := g.expectMatch(TypeRoster, "co-host in roster", func(m inMsg) bool { return strings.Contains(string(m.Payload), RoleCohost) })
+	if strings.Contains(strings.ToLower(string(m.raw)), "secretname") {
+		t.Fatal("the secret nickname is broadcast")
+	}
+	var roster RosterPayload
+	_ = json.Unmarshal(m.Payload, &roster)
+	if roster.Users[1].Role != RoleCohost || roster.Users[1].Nickname != CohostDisplayName {
+		t.Fatalf("roster = %+v", roster.Users)
+	}
+	// Host powers (moderator ones and host-only ones), and exempt from the lock; songs are host picks.
+	co.send(TypeHostLockQueue, LockPayload{Locked: true}, "")
+	g.expectQueue("locked by co-host", func(q QueueUpdatedPayload) bool { return q.Locked })
+	co.send(TypeAddSong, AddSongPayload{Song: song("co1")}, "")
+	q := g.expectQueue("co-host song", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 })
+	if !q.Queue[0].ByHost || q.Queue[0].AddedBy.Nickname != CohostDisplayName {
+		t.Fatalf("co-host song = %+v", q.Queue[0])
+	}
+	co.send(TypeHostSetMod, SetModPayload{PublicID: g.publicID, Moderator: true}, "")
+	var rp RolePayload
+	g.expectPayload(TypeRoleUpdated, &rp)
+	if rp.Role != RoleModerator {
+		t.Fatalf("co-host promote: %q", rp.Role)
+	}
+	// A moderator can't ban the co-host; the co-host can't be made a moderator; no player messages.
+	g.send(TypeHostBanGuest, BanPayload{PublicID: co.publicID}, "")
+	g.expectError(CodeNotAllowed)
+	h.send(TypeHostSetMod, SetModPayload{PublicID: co.publicID, Moderator: true}, "")
+	h.expectError(CodeInvalidMessage)
+	co.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	co.expectError(CodeNotHost)
+	// Clear queue and end party work for the co-host.
+	co.send(TypeHostClearQueue, struct{}{}, "")
+	g.expectQueue("cleared by co-host", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+	co.send(TypeHostCloseRoom, struct{}{}, "")
+	g.expect(TypeRoomClosed)
+}
+
+func TestCohostDisabledWhenUnset(t *testing.T) {
+	e := newEnv(t)
+	c := e.join("SecretName", "")
+	var jp JoinedPayload
+	_ = json.Unmarshal(c.joinedRaw, &jp)
+	if jp.Role != RoleGuest {
+		t.Fatalf("role = %q without COHOST_NICKNAME", jp.Role)
 	}
 }

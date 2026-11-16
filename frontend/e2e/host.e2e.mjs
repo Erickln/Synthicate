@@ -245,6 +245,16 @@ try {
   }
   check(sortedOk(await snapshot()), 'order still votes → tier after the votes')
 
+  // 11b''. A song link (music.youtube.com/watch?v=…) imports that song's mix, also at 0 votes
+  const importsBefore = (await snapshot()).filter((r) => r.imported).length
+  await page.fill('[data-testid=import-url]', 'https://music.youtube.com/watch?v=8wO83R4vsXk')
+  await page.click('[data-testid=import-submit]')
+  const mixToast = await waitFor(async () => (await page.getByText(/Added \d+ songs? from “Mix – /).count()) > 0, 40000)
+  const mixText = mixToast ? await page.getByText(/Added \d+ songs? from “Mix – /).first().textContent() : ''
+  await closeOverlays()
+  const afterMix = await waitFor(async () => { const rows = await snapshot(); const imp = rows.filter((r) => r.imported); return imp.length > importsBefore && imp.every((r) => r.locked) ? imp.length : null }, 10000)
+  check(mixToast && afterMix, 'a song link imports that song\'s mix (0 votes, host vote locked)', `${mixText} · imports ${importsBefore} -> ${afterMix}`)
+
   // 11c. Clear queue (host only, with confirmation): empty, autoplay waits for the next song
   await adminClick('ctl-clear')
   await page.click('[data-testid=confirm-dialog] button:last-child')

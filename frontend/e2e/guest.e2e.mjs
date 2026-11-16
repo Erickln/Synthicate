@@ -328,6 +328,27 @@ try {
   await host2.click('[data-testid=confirm-dialog] button:last-child')
   check(await waitFor(async () => (await bob.getAttribute('[data-testid=end-screen]', 'data-reason').catch(() => null)) === 'banned', 8000), 'ban: guest sees the removed screen')
 
+  // 13b. Secret co-host name (COHOST_NICKNAME=e2e-cohost-name in the e2e stack): full host powers,
+  // shown as "Host"; the secret never reaches anyone else. A near-miss name gets nothing.
+  const co = await newPage({ viewport: { width: 1440, height: 900 } })
+  await joinAs(co, 'E2E-Cohost-Name')
+  const coRole = await waitFor(async () => (await co.locator('[data-testid=controls-panel]').count()) === 1, 5000)
+  check(coRole && (await co.getAttribute('[data-testid=controls-panel]', 'data-role')) === 'host' && (await co.locator('[data-testid=ctl-clear]').count()) === 1 && (await co.locator('[data-testid=ctl-end]').count()) === 1 && (await co.locator('[data-testid=ctl-qr]').count()) === 0, 'secret name: the guest gets the full host controls (no QR toggle)')
+  await openPeople(desk)
+  const coRow = desk.locator('[data-testid=person][data-role=cohost]')
+  check(await waitFor(async () => (await coRow.count()) === 1 && (await coRow.textContent()).includes('Host'), 5000), 'others see the co-host as "Host · Co-host"')
+  const leakedSecret = (await desk.content()).toLowerCase().includes('e2e-cohost-name') || (await ann.content()).toLowerCase().includes('e2e-cohost-name')
+  check(!leakedSecret, 'the secret name is never shown to anyone else')
+  await co.selectOption('[data-testid=ctl-song-limit]', '3')
+  check(await waitFor(async () => (await ann.getAttribute('[data-testid=pending-count]', 'data-limit')) === '3', 5000), 'the co-host changes host settings (song limit reaches guests)')
+  await co.selectOption('[data-testid=ctl-song-limit]', '0')
+  const near = await newPage(phone)
+  await joinAs(near, 'e2e-cohost')
+  await sleep(1000)
+  check((await near.locator('[data-testid=controls-panel]').count()) === 0, 'a near-miss name gets no powers')
+  await near.context().close()
+  await co.context().close()
+
   // 14. End party -> guests see it, then auto-join the next party (bob too: bans last one party)
   await adminClick(host2, 'ctl-end')
   await host2.click('[data-testid=confirm-dialog] button:last-child')

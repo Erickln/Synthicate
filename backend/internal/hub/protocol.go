@@ -39,9 +39,11 @@ const (
 // Who may send each privileged message. Moderators get everything except these host-only ones.
 var hostOnlyTypes = map[string]bool{
 	TypeHostCloseRoom: true, TypeHostSetMod: true, TypeHostClearQueue: true, TypeHostVideos: true, TypeHostImport: true,
-	// Sent by the host's player itself (it is the party's master timeline).
-	TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true,
 }
+
+// Sent by the host's player itself (it is the party's master timeline): only the /host
+// connection, never a co-host.
+var playerTypes = map[string]bool{TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true}
 
 var moderatorTypes = map[string]bool{
 	TypeHostSkip: true, TypeHostPause: true, TypeHostResume: true, TypeHostRestart: true, TypeHostRemoveSong: true,
@@ -63,9 +65,12 @@ const (
 
 // Roles.
 const (
-	RoleHost      = "host"
-	RoleModerator = "moderator"
-	RoleGuest     = "guest"
+	RoleHost   = "host"
+	RoleCohost = "cohost" // joined with the secret co-host nickname: host powers, not the player
+	// CohostDisplayName replaces the co-host's nickname everywhere others can see it.
+	CohostDisplayName = "Host"
+	RoleModerator     = "moderator"
+	RoleGuest         = "guest"
 )
 
 // Error codes (in addition to the room.Code* rule codes).

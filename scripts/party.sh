@@ -80,7 +80,17 @@ docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null || die "s
 # ---- 3. Services (bound to 127.0.0.1 only) ---------------------------------------------------
 docker rm -f "$SEARCH_CTR" "$MONGO_CTR" >/dev/null 2>&1 || true
 docker run -d --rm --name "$MONGO_CTR" -p "127.0.0.1:$MONGO_PORT:27017" -v "$VOLUME:/data/db" mongo:8 >/dev/null
-docker run -d --rm --name "$SEARCH_CTR" -p "127.0.0.1:$SEARCH_PORT:8000" democrajam-search >/dev/null
+# A connected YouTube Music account (./scripts/connect-ytmusic.sh) makes autoplay follow your taste.
+SEARCH_ARGS=()
+if [[ -f "$ROOT/search-service/.auth/browser.json" ]]; then
+  SEARCH_ARGS=(--user "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT/search-service/.auth:/auth:ro" -e YTM_AUTH_FILE=/auth/browser.json)
+fi
+docker run -d --rm --name "$SEARCH_CTR" -p "127.0.0.1:$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" democrajam-search >/dev/null
+if [[ ${#SEARCH_ARGS[@]} -gt 0 ]]; then
+  log "YouTube Music account connected: autoplay follows your taste"
+else
+  log "no YouTube Music account connected (autoplay uses song radio; see ./scripts/connect-ytmusic.sh)"
+fi
 log "database and search service started"
 
 # ---- 4. Tunnel -------------------------------------------------------------------------------
@@ -111,6 +121,17 @@ BACKEND_ENV=(
   MONGO_DB=democrajam
   SEARCH_SERVICE_URL="http://127.0.0.1:$SEARCH_PORT"
 )
+# Local, gitignored party settings (see party.env.example). Only known keys; values never printed.
+if [[ -f "$ROOT/party.local.env" ]]; then
+  while IFS='=' read -r key value; do
+    value="${value%$'\r'}"
+    value="${value#\"}" value="${value%\"}"
+    case "$key" in
+      COHOST_NICKNAME | AUTOPLAY_SOURCE) [[ -n "$value" ]] && BACKEND_ENV+=("$key=$value") ;;
+    esac
+  done < <(grep -E '^[A-Z_]+=' "$ROOT/party.local.env" || true)
+  log "loaded party.local.env"
+fi
 if [[ -n "$PUBLIC_URL" ]]; then
   BACKEND_ENV+=(PUBLIC_URL="$PUBLIC_URL" ALLOWED_ORIGINS="$PUBLIC_URL,http://localhost:$PORT,http://127.0.0.1:$PORT")
 fi

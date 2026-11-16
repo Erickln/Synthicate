@@ -40,7 +40,13 @@ wait_for() { # url, name
 log "building search-service image…"
 docker build -q -t democrajam-search "$ROOT/search-service" >/dev/null
 docker rm -f "$SEARCH_CTR" >/dev/null 2>&1 || true
-docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" democrajam-search >/dev/null
+SEARCH_ARGS=()
+# Use the connected YouTube Music account, if any (DJ_NO_YTM_AUTH=1 skips it, as e2e does).
+if [[ -f "$ROOT/search-service/.auth/browser.json" && -z "${DJ_NO_YTM_AUTH:-}" ]]; then
+  SEARCH_ARGS=(--user "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT/search-service/.auth:/auth:ro" -e YTM_AUTH_FILE=/auth/browser.json)
+  log "YouTube Music account connected"
+fi
+docker run -d --rm --name "$SEARCH_CTR" -p "$SEARCH_PORT:8000" "${SEARCH_ARGS[@]}" democrajam-search >/dev/null
 log "search service on :$SEARCH_PORT"
 
 # 2. MongoDB (optional local container)
