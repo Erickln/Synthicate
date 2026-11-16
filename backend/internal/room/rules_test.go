@@ -3,6 +3,7 @@ package room
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -845,4 +846,26 @@ func TestPlayNow(t *testing.T) {
 	}
 	_, err = r.PlayNow("missing")
 	wantCode(t, err, CodeItemNotFound)
+}
+
+func TestRadioSeedsAndExclude(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	for _, id := range []string{"a", "b", "c"} {
+		mustAdd(t, r, guest(id), song(id), t0, ids)
+		r.Advance(false)
+	}
+	r.Advance(false) // nothing playing; history a, b, c
+	mustAdd(t, r, guest("x"), song("req"), t0, ids)
+	got := r.RadioSeeds(10)
+	want := []string{song("c").VideoID, song("b").VideoID, song("a").VideoID, song("req").VideoID}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("seeds = %v, want %v", got, want)
+	}
+	ex := r.AutoplayExclude()
+	for _, v := range append(want, song("req").VideoID) {
+		if !slices.Contains(ex, v) {
+			t.Fatalf("exclude %v misses %s", ex, v)
+		}
+	}
 }

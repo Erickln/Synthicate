@@ -70,12 +70,12 @@ MIT, see [LICENSE](LICENSE).
 By default autoplay plays YouTube Music's radio for the current song, so one guest's request steers the music. Connect your account once and autoplay follows **your** taste instead (your "Mixed for you" mixes and your liked songs):
 
 ```bash
-./scripts/connect-ytmusic.sh          # follow the on-screen steps (about 2 minutes)
+./scripts/connect-ytmusic.sh          # follow the on-screen steps (about 3 minutes; uses an Incognito window)
 ./scripts/party.sh                    # restart the party: "YouTube Music account connected"
 ./scripts/connect-ytmusic.sh --remove # disconnect
 ```
 
-The script saves your browser's YouTube Music request headers to `search-service/.auth/browser.json`. They work like a login cookie, so the file is gitignored and only read on your PC. **Paste them only into that terminal, never into a chat.** If the login expires, autoplay quietly goes back to song radio; run the script again.
+The script saves your browser's YouTube Music request headers to `search-service/.auth/browser.json`. They work like a login cookie, so the file is gitignored and only read on your PC. **Paste them only into that terminal, never into a chat.** Copy the login from an **Incognito window and close it afterwards** (the script explains how): a normal Chrome window replaces its login cookies within minutes, which breaks the copied login. If it still expires, `./scripts/party.sh` and the host page tell you; run the script again. Autoplay only plays music your account knows (likes, history, familiar artists from your mixes), prefers songs over music videos, and keeps using your last known music if the login stops working.
 
 ## Secret co-host name
 Put a secret nickname in `party.local.env` (gitignored; copy `party.env.example`):

@@ -420,6 +420,40 @@ func (r *Room) RadioSeed() string {
 	return ""
 }
 
+// RadioSeeds lists songs autoplay radio can start from, best first: RadioSeed, then the most
+// recently played ones, then requests. When one yields nothing new (e.g. a music video's radio is
+// all videos while videos are off), autoplay tries the next instead of going silent.
+func (r *Room) RadioSeeds(max int) []string {
+	var out []string
+	add := func(v string) {
+		if v != "" && !slices.Contains(out, v) && len(out) < max {
+			out = append(out, v)
+		}
+	}
+	add(r.RadioSeed())
+	for i := len(r.RecentlyPlayed) - 1; i >= 0; i-- {
+		add(r.RecentlyPlayed[i])
+	}
+	for _, it := range r.Queue {
+		if !it.IsAutoplay {
+			add(it.Song.VideoID)
+		}
+	}
+	return out
+}
+
+// AutoplayExclude is every song autoplay must not suggest now: queued, playing, or recently played.
+func (r *Room) AutoplayExclude() []string {
+	out := make([]string, 0, len(r.Queue)+len(r.RecentlyPlayed)+1)
+	for _, it := range r.Queue {
+		out = append(out, it.Song.VideoID)
+	}
+	if r.NowPlaying != nil {
+		out = append(out, r.NowPlaying.Song.VideoID)
+	}
+	return append(out, r.RecentlyPlayed...)
+}
+
 // AddAutoplay queues up to max radio songs as autoplay items (0 votes, no adder), skipping
 // invalid songs and anything queued, playing, or recently played. It returns how many were added.
 func (r *Room) AddAutoplay(songs []Song, now time.Time, newID func() string, max int) int {

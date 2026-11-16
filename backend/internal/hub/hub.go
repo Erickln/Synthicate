@@ -39,7 +39,9 @@ type Importer interface {
 // ForYou returns tracks picked for the connected YouTube Music account (implemented by
 // search.Client). Errors with code "not_connected" when no account is connected.
 type ForYou interface {
-	ForYou(ctx context.Context, limit int) ([]room.Song, error)
+	// exclude: songs already queued / just played (only fresh picks come back);
+	// allowVideos=false: songs only (the host turned music videos off).
+	ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool) ([]room.Song, error)
 }
 
 // Account reads and sets "like" on the host's connected YouTube Music account (search.Client).
@@ -60,7 +62,8 @@ const RadioLimit = 25
 
 // Radio fetches related tracks for autoplay (implemented by search.Client).
 type Radio interface {
-	Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error)
+	// allowVideos=false: songs only. Either way songs come first (few music videos).
+	Radio(ctx context.Context, videoID string, limit int, allowVideos bool) ([]room.Song, error)
 }
 
 type Options struct {

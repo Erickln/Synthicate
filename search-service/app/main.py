@@ -232,18 +232,39 @@ async def radio(
     settings: SettingsDep,
     video_id: Annotated[str, Query(alias="videoId")] = "",
     limit: Annotated[int | None, Query(ge=1, le=MAX_LIMIT)] = None,
+    videos: Annotated[bool, Query()] = True,
 ) -> list[Song]:
+    """Tracks related to a song, songs first: at most a few official videos (none with videos=0)."""
     vid = video_id.strip()
     if not VIDEO_ID_RE.match(vid):
         raise ApiError(400, "invalid_video_id", "query parameter 'videoId' must be an 11-character YouTube ID")
     n = limit or settings.radio_default_limit
 
-    # Ask for one extra because the seed track usually comes back first and is excluded.
+    # Ask for more than needed: the seed usually comes back first, and videos get thinned out.
     raw = await call_preferring_account(
-        auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, radio=True, limit=n + 1), settings, "radio"
+        auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, radio=True, limit=n * 2 + 1), settings, "radio"
     )
     tracks = raw.get("tracks", []) if isinstance(raw, dict) else []
-    return normalize(tracks, max_seconds=settings.max_duration_seconds, limit=n, exclude={vid})
+    found = normalize(tracks, max_seconds=settings.max_duration_seconds, limit=n * 2 + 1, exclude={vid})
+    return prefer_songs(found, n, allow_videos=videos)
+
+
+def prefer_songs(found: list[Song], n: int, *, allow_videos: bool = True) -> list[Song]:
+    """Keep the order but favor YouTube Music songs: official videos are capped at a fifth of the
+    result (none when videos aren't allowed), unless there are no songs at all."""
+    has_songs = any(s.kind == "song" for s in found)
+    video_cap = (n // 5 if has_songs else n) if allow_videos else 0
+    out: list[Song] = []
+    videos = 0
+    for song in found:
+        if song.kind == "video":
+            if videos >= video_cap:
+                continue
+            videos += 1
+        out.append(song)
+        if len(out) >= n:
+            break
+    return out
 
 
 PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,80}$")
@@ -317,14 +338,19 @@ async def mix(
 # --- Personalized autoplay ("For you"), only with a connected account -----------------------
 
 HOME_TTL = 3600.0
+POOL_TTL = 1800.0
 _home_cache: dict[str, Any] = {"at": 0.0, "mixes": [], "seeds": []}
-_MIX_RANK = ("supermix", "discover mix")  # best first; then other personal mixes
+_pool_cache: dict[str, Any] = {"at": 0.0, "pool": []}
+# Personal mixes in order of how familiar they are. Discover Mix / New Release Mix are, by design,
+# music the account hasn't heard: they're skipped (they made autoplay feel random).
+_MIX_RANK = ("supermix", "my mix", "archive")
+_MIX_SKIP = ("discover", "new release")
 
 
 def home_picks(home: Any) -> tuple[list[str], list[str]]:
-    """From the account's YouTube Music home page: its personal mix playlist IDs (RDTMAK…, My
-    Supermix and Discover Mix first, then "Mixed for you", then any other) and personal song picks
-    ("Quick picks", "Your daily discover", "Listen again") to seed radio with."""
+    """From the account's YouTube Music home page: its familiar personal mixes (RDTMAK…: My
+    Supermix, My Mix N, Archive Mix, then other "Mixed for you"; never Discover / New Release
+    Mix) and the songs on its "Listen again" shelf."""
     sections = home if isinstance(home, list) else []
     ranked: list[tuple[int, int, str]] = []
     seeds: list[str] = []
@@ -336,13 +362,15 @@ def home_picks(home: Any) -> tuple[list[str], list[str]]:
             if not isinstance(item, dict):
                 continue
             pid, vid = item.get("playlistId"), item.get("videoId")
+            title = str(item.get("title") or "").lower()
             if isinstance(pid, str) and pid.startswith("RDTMAK"):
-                title = str(item.get("title") or "").lower()
+                if any(skip in title for skip in _MIX_SKIP):
+                    continue
                 rank = next((i for i, key in enumerate(_MIX_RANK) if key in title), None)
                 if rank is None:
                     rank = len(_MIX_RANK) if "mixed for you" in stitle else len(_MIX_RANK) + 1
                 ranked.append((rank, order, pid))
-            elif isinstance(vid, str) and VIDEO_ID_RE.match(vid) and any(k in stitle for k in ("quick picks", "daily discover", "listen again")):
+            elif isinstance(vid, str) and VIDEO_ID_RE.match(vid) and "listen again" in stitle:
                 seeds.append(vid)
     mixes = list(dict.fromkeys(pid for _, _, pid in sorted(ranked)))
     return mixes, list(dict.fromkeys(seeds))
@@ -363,56 +391,86 @@ async def cached_home(auth: YTMusic, settings: Settings) -> tuple[list[str], lis
     return mixes, seeds
 
 
+def _first_artist(track: dict) -> str:
+    artists = track.get("artists")
+    if isinstance(artists, list) and artists and isinstance(artists[0], dict):
+        return str(artists[0].get("name") or "").strip().lower()
+    return ""
+
+
+def familiar_pool(liked: list[dict], history: list[dict], mixes: list[list[dict]]) -> list[dict]:
+    """Songs the account knows: its liked songs and listening history, plus personal-mix tracks by
+    artists it already likes or listens to (mixes also slip in strangers; those are dropped unless
+    there's too little else to play)."""
+    known = [t for t in liked + history if isinstance(t, dict)]
+    artists = {a for a in (_first_artist(t) for t in known) if a}
+    mix_tracks = [t for m in mixes for t in m if isinstance(t, dict)]
+    familiar_mix = [t for t in mix_tracks if _first_artist(t) in artists]
+    pool = known + familiar_mix
+    if len(pool) < 40:  # a brand-new account: take the mixes as they are
+        pool += mix_tracks
+    seen: set[str] = set()
+    out = []
+    for t in pool:
+        vid = t.get("videoId")
+        if isinstance(vid, str) and vid not in seen:
+            seen.add(vid)
+            out.append(t)
+    return out
+
+
+async def cached_pool(auth: YTMusic, settings: Settings) -> list[dict]:
+    now = time.monotonic()
+    if _pool_cache["pool"] and now - _pool_cache["at"] < POOL_TTL:
+        return list(_pool_cache["pool"])
+    try:
+        mix_ids, _ = await cached_home(auth, settings)
+    except ApiError as err:
+        if err.code == "login_expired":
+            raise
+        mix_ids = []
+    calls = [call_upstream(lambda pid=pid: auth.get_watch_playlist(playlistId=pid, limit=50), settings, "foryou mix") for pid in mix_ids[:5]]
+    calls.append(call_upstream(lambda: auth.get_liked_songs(limit=500), settings, "liked songs", timeout=settings.search_timeout_seconds * 3))
+    calls.append(call_upstream(lambda: auth.get_history(), settings, "history"))
+    *mix_results, liked_raw, history_raw = await asyncio.gather(*calls, return_exceptions=True)
+    failures = [r for r in (*mix_results, liked_raw, history_raw) if isinstance(r, BaseException)]
+    if failures and _pool_cache["pool"] and (isinstance(liked_raw, BaseException) or not mix_results):
+        # The login stopped working (or YouTube hiccuped): keep the account's last known music
+        # rather than falling back to strangers' radio.
+        logger.warning("for-you: couldn't refresh the account's music; using the last known list")
+        _pool_cache["at"] = now
+        return list(_pool_cache["pool"])
+    if len(failures) == len(mix_results) + 2:
+        if any(isinstance(f, ApiError) and f.code == "login_expired" for f in failures):
+            raise next(f for f in failures if isinstance(f, ApiError) and f.code == "login_expired")
+        raise ApiError(502, "upstream_error", "YouTube Music request failed")
+    liked = [] if isinstance(liked_raw, BaseException) else [t for t in (liked_raw or {}).get("tracks") or [] if isinstance(t, dict)]
+    history = [] if isinstance(history_raw, BaseException) else [t for t in history_raw or [] if isinstance(t, dict)]
+    mixes = [list(m.get("tracks") or []) for m in mix_results if isinstance(m, dict)]
+    pool = familiar_pool(liked, history, mixes)
+    if pool:
+        _pool_cache.update(at=now, pool=pool)
+    return pool
+
+
 @app.get("/foryou", response_model=list[Song], responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
 async def for_you(
     auth: YTMAuthDep,
     settings: SettingsDep,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 25,
+    exclude: Annotated[str, Query(max_length=12 * 400)] = "",
+    videos: Annotated[bool, Query()] = True,
 ) -> list[Song]:
-    """Tracks picked for the connected account: its personal mixes (My Supermix, Discover Mix,
-    "Mixed for you"), personalized radio from one of its Quick picks or liked songs, and a few
-    liked songs. Shuffled."""
+    """Songs the connected account knows (likes, history, familiar artists from its personal mixes),
+    shuffled; never the IDs in `exclude` (already queued or just played), songs over music videos."""
     if auth is None:
         raise ApiError(409, "not_connected", "no YouTube Music account is connected")
-    n = limit
-    try:
-        mix_ids, home_seeds = await cached_home(auth, settings)
-    except ApiError:
-        mix_ids, home_seeds = [], []
-    calls = [
-        call_upstream(lambda pid=pid: auth.get_watch_playlist(playlistId=pid, limit=n), settings, "foryou mix")
-        for pid in mix_ids[:3]
-    ]
-    calls.append(call_upstream(lambda: auth.get_liked_songs(limit=100), settings, "liked songs"))
-    results = await asyncio.gather(*calls, return_exceptions=True)
-    *mixes, liked_raw = results
-    liked = [] if isinstance(liked_raw, BaseException) else [t for t in (liked_raw or {}).get("tracks") or [] if isinstance(t, dict)]
-
-    radio_tracks: list[Any] = []
-    seeds = home_seeds or [t["videoId"] for t in liked if isinstance(t.get("videoId"), str) and VIDEO_ID_RE.match(t["videoId"])]
-    if seeds:
-        seed = random.choice(seeds)
-        try:
-            raw = await call_upstream(
-                lambda: auth.get_watch_playlist(videoId=seed, radio=True, limit=n), settings, "foryou radio"
-            )
-            radio_tracks = (raw or {}).get("tracks") or [] if isinstance(raw, dict) else []
-        except ApiError:
-            pass
-
-    if all(isinstance(m, BaseException) for m in mixes) and isinstance(liked_raw, BaseException):
-        if isinstance(liked_raw, ApiError) and liked_raw.code == "login_expired":
-            raise liked_raw
-        raise ApiError(502, "upstream_error", "YouTube Music request failed")
-
-    pool: list[Any] = []
-    for m in mixes:
-        if not isinstance(m, BaseException) and isinstance(m, dict):
-            pool.extend(m.get("tracks") or [])
-    pool.extend(radio_tracks)
-    pool.extend(random.sample(liked, min(len(liked), max(1, n // 4))) if liked else [])
-    random.shuffle(pool)
-    return normalize(pool, max_seconds=settings.max_duration_seconds, limit=n)
+    pool = await cached_pool(auth, settings)
+    skip = {v for v in exclude.split(",") if VIDEO_ID_RE.match(v)}
+    shuffled = random.sample(pool, len(pool))
+    fresh = normalize(shuffled, max_seconds=settings.max_duration_seconds, limit=len(shuffled) or 1, exclude=skip)
+    songs = [x for x in fresh if x.kind == "song"]
+    return prefer_songs(songs + [x for x in fresh if x.kind != "song"], limit, allow_videos=videos)
 
 
 # --- Host "like" on the connected account ----------------------------------------------------
@@ -469,7 +527,10 @@ async def account_status(auth: YTMAuthDep, settings: SettingsDep) -> AccountBody
     if _account_cache["valid"] is not None and now - _account_cache["at"] < ACCOUNT_TTL:
         return AccountBody(connected=True, valid=_account_cache["valid"])
     try:
+        # A half-dead login (cookies the browser already rotated) still passes account info, but
+        # library pages come back signed out: reading one liked song tells them apart.
         await call_upstream(lambda: auth.get_account_info(), settings, "account info")
+        await call_upstream(lambda: auth.get_liked_songs(limit=1), settings, "account check")
         valid = True
     except ApiError as err:
         if err.code != "login_expired":

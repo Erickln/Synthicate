@@ -77,6 +77,10 @@ MIX_TRACKS = {"tracks": [
     {"videoId": "r1r1r1r1r1r", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "R1 dup", "artists": [], "length": "4:00", "thumbnail": []},
     {"videoId": "m2m2m2m2m2m", "videoType": "MUSIC_VIDEO_TYPE_UGC", "title": "upload", "artists": [], "length": "3:00", "thumbnail": []},
 ]}
+HISTORY_RESULT = [
+    {"videoId": "h1h1h1h1h1h", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "H1", "artists": [{"name": "A"}], "duration": "3:10", "thumbnails": []},
+    {"videoId": "hvhvhvhvhvh", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "HV", "artists": [{"name": "A"}], "duration": "3:10", "thumbnails": []},
+]
 LIKED_RESULT = {"tracks": [
     {"videoId": "l1l1l1l1l1l", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "L1", "artists": [{"name": "B"}], "duration": "3:30", "thumbnails": []},
 ]}
@@ -154,6 +158,11 @@ class FakeYTMusic:
         self._maybe_fail()
         return HOME_RESULT
 
+    def get_history(self):
+        self.calls.append(("history",))
+        self._maybe_fail()
+        return HISTORY_RESULT
+
     def get_liked_songs(self, limit=100):
         self.calls.append(("liked", limit))
         self._maybe_fail()
@@ -167,6 +176,7 @@ def make_client():
         app.dependency_overrides[get_ytm_auth] = lambda: account
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
         main_mod._home_cache.update(at=0.0, mixes=[], seeds=[])
+        main_mod._pool_cache.update(at=0.0, pool=[])
         main_mod._account_cache.update(at=0.0, valid=None)
         main_mod._lyrics_cache.clear()
         return TestClient(app, raise_server_exceptions=False)
@@ -269,7 +279,7 @@ def test_radio_excludes_seed_and_filters(make_client):
         "kind": "song",
         "artistId": "",
     }
-    assert fake.calls == [("radio", SEED, True, 11)]
+    assert fake.calls == [("radio", SEED, True, 21)]  # asks for more, to thin out videos
     assert resp.json()[-1]["kind"] == "video"  # R4 is an official music video
 
 
@@ -347,7 +357,7 @@ def test_mix_unavailable(make_client):
 # --- /foryou ------------------------------------------------------------------------------------
 
 def test_home_mix_ids_prefers_supermix():
-    assert home_mix_ids(HOME_RESULT) == ["RDTMAKsupermixxx", "RDTMAKmix1aaaaaa"]
+    assert home_mix_ids(HOME_RESULT) == ["RDTMAKsupermixxx", "RDTMAKmix1aaaaaa"]  # "My Mix 1" after Supermix
     assert home_mix_ids([{"title": "Other", "contents": [{"playlistId": "RDTMAKzzz"}, {"playlistId": "PLx"}]}]) == ["RDTMAKzzz"]
     assert home_mix_ids(None) == []
 
@@ -356,16 +366,51 @@ def test_foryou_needs_an_account(make_client):
     assert_error(make_client(FakeYTMusic()).get("/foryou"), 409, "not_connected")
 
 
-def test_foryou_merges_mixes_radio_and_likes(make_client):
+def test_foryou_uses_likes_history_and_familiar_mix_tracks(make_client):
     account = FakeYTMusic()
     resp = make_client(FakeYTMusic(), account=account).get("/foryou", params={"limit": 20})
     assert resp.status_code == 200, resp.text
-    ids = {s["videoId"] for s in resp.json()}
-    assert {"m1m1m1m1m1m", "r1r1r1r1r1r", "l1l1l1l1l1l"} <= ids  # mix, radio from a quick pick, a liked song
-    assert "m2m2m2m2m2m" not in ids and "r2r2r2r2r2r" not in ids  # uploads and too-long dropped
-    assert len(ids) == len(resp.json())  # de-duplicated
+    ids = [s["videoId"] for s in resp.json()]
+    assert {"l1l1l1l1l1l", "h1h1h1h1h1h", "m1m1m1m1m1m"} <= set(ids)  # likes, history, mix
+    assert "m2m2m2m2m2m" not in ids  # uploads dropped
+    assert len(ids) == len(set(ids))
     kinds = [c[0] for c in account.calls]
-    assert kinds.count("watch_playlist") == 2 and "home" in kinds and ("radio", "qqqqqqqqqqq", True, 20) in account.calls
+    assert "history" in kinds and "liked" in kinds and kinds.count("watch_playlist") == 2
+    assert not any(c[0] == "radio" for c in account.calls)  # no song radio: only music the account knows
+
+
+def test_foryou_excludes_queued_and_prefers_songs(make_client):
+    c = make_client(FakeYTMusic(), account=FakeYTMusic())
+    ids = [s["videoId"] for s in c.get("/foryou", params={"limit": 20, "exclude": "l1l1l1l1l1l,h1h1h1h1h1h,bad"}).json()]
+    assert "l1l1l1l1l1l" not in ids and "h1h1h1h1h1h" not in ids
+    songs_only = c.get("/foryou", params={"limit": 20, "videos": "false"}).json()
+    assert songs_only and all(s["kind"] == "song" for s in songs_only)
+
+
+def test_familiar_pool_drops_strangers_from_mixes():
+    from app.main import familiar_pool
+    liked = [{"videoId": f"l{i:010d}", "artists": [{"name": "Known"}]} for i in range(45)]
+    mix = [{"videoId": "mknownxxxxx", "artists": [{"name": "known"}]}, {"videoId": "mstrangerxx", "artists": [{"name": "Rammstein"}]}]
+    ids = {t["videoId"] for t in familiar_pool(liked, [], [mix])}
+    assert "mknownxxxxx" in ids and "mstrangerxx" not in ids
+    # A brand-new account (few likes): the mixes are used as they are.
+    ids = {t["videoId"] for t in familiar_pool(liked[:3], [], [mix])}
+    assert "mstrangerxx" in ids
+
+
+def test_radio_prefers_songs(make_client):
+    from app.main import prefer_songs
+    from app.models import Song
+
+    def mk(i, kind):
+        return Song(video_id=f"{kind[0]}{i:010d}", title="t", artist="a", thumbnail="", duration_seconds=100, kind=kind)
+    found = [mk(i, "video") for i in range(6)] + [mk(i, "song") for i in range(10)]
+    out = prefer_songs(found, 10)
+    assert sum(1 for x in out if x.kind == "video") == 2 and len(out) == 10  # videos capped at a fifth
+    assert all(x.kind == "song" for x in prefer_songs(found, 10, allow_videos=False))
+    assert len(prefer_songs([mk(1, "video")], 5)) == 1  # nothing else: a video beats silence
+    resp = make_client(FakeYTMusic()).get("/radio", params={"videoId": SEED, "videos": "false"})
+    assert all(s["kind"] == "song" for s in resp.json())
 
 
 def test_foryou_upstream_failure(make_client):
@@ -380,13 +425,14 @@ def test_home_picks_ranks_mixes_and_collects_seeds():
             {"title": "A song", "videoId": "aaaaaaaaaaa"},
         ]},
         {"title": "Quick picks", "contents": [{"title": "Pick", "videoId": "bbbbbbbbbbb"}]},
-        {"title": "Mixed for you", "contents": [{"title": "Dreamy Haze", "playlistId": "RDTMAKdreamy01"}]},
+        {"title": "Mixed for you", "contents": [{"title": "Dreamy Haze", "playlistId": "RDTMAKdreamy01"}, {"title": "New Release Mix", "playlistId": "RDTMAKnewrel01"}]},
         {"title": "Mindful instrumentals", "contents": [{"title": "x", "playlistId": "RDCLAKnotmine"}]},
         {"title": "Forgotten favorites", "contents": [{"title": "Archive Mix", "playlistId": "RDTMAKarchive1"}]},
     ]
     mixes, seeds = home_picks(home)
-    assert mixes == ["RDTMAKchillsup1", "RDTMAKdiscover1", "RDTMAKdreamy01", "RDTMAKarchive1"]
-    assert seeds == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+    # Familiar mixes only (no Discover / New Release Mix); Supermix first.
+    assert mixes == ["RDTMAKchillsup1", "RDTMAKarchive1", "RDTMAKdreamy01"]
+    assert seeds == ["aaaaaaaaaaa"]  # "Listen again" songs only (Quick picks are suggestions)
 
 
 def test_clean_auth_headers_drops_what_breaks_signed_in_requests():
@@ -490,3 +536,19 @@ def test_lyrics_are_cached(make_client, monkeypatch):
     for _ in range(3):
         assert c.get("/lyrics", params={"videoId": "nnnnnnnnnnn", "title": "T"}).status_code == 200
     assert len(calls) == 1
+
+
+def test_account_check_catches_a_half_dead_login(make_client):
+    half_dead = FakeYTMusic()
+    half_dead.get_liked_songs = lambda limit=100: (_ for _ in ()).throw(KeyError("Unable to find 'x' on {'singleColumnBrowseResultsRenderer': {}}"))
+    assert make_client(FakeYTMusic(), account=half_dead).get("/account").json() == {"connected": True, "valid": False}
+
+
+def test_foryou_keeps_the_last_known_music_when_the_login_dies(make_client):
+    account = FakeYTMusic()
+    c = make_client(FakeYTMusic(), account=account)
+    first = {s["videoId"] for s in c.get("/foryou", params={"limit": 20}).json()}
+    main_mod._pool_cache["at"] = 0.0  # due for a refresh...
+    account.fail = True  # ...but the login no longer works
+    resp = c.get("/foryou", params={"limit": 20})
+    assert resp.status_code == 200 and {s["videoId"] for s in resp.json()} <= first and resp.json()

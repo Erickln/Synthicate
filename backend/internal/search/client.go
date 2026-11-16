@@ -100,8 +100,8 @@ func (c *Client) Search(ctx context.Context, q string) ([]room.Song, error) {
 }
 
 // Radio returns up to limit tracks related to videoID (not cached; used for autoplay refill).
-func (c *Client) Radio(ctx context.Context, videoID string, limit int) ([]room.Song, error) {
-	songs, err := c.get(ctx, "/radio", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}})
+func (c *Client) Radio(ctx context.Context, videoID string, limit int, allowVideos bool) ([]room.Song, error) {
+	songs, err := c.get(ctx, "/radio", url.Values{"videoId": {videoID}, "limit": {strconv.Itoa(limit)}, "videos": {strconv.FormatBool(allowVideos)}})
 	if err == nil {
 		c.catalog.Record(songs)
 	}
@@ -207,8 +207,12 @@ func (c *Client) Lyrics(ctx context.Context, videoID, title, artist string, dura
 
 // ForYou returns tracks picked for the connected YouTube Music account (personalized autoplay).
 // ErrNotConnected when no account is connected. Implements hub.ForYou.
-func (c *Client) ForYou(ctx context.Context, limit int) ([]room.Song, error) {
-	songs, err := c.get(ctx, "/foryou", url.Values{"limit": {strconv.Itoa(limit)}})
+func (c *Client) ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool) ([]room.Song, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}, "videos": {strconv.FormatBool(allowVideos)}}
+	if len(exclude) > 0 {
+		q.Set("exclude", strings.Join(exclude, ","))
+	}
+	songs, err := c.get(ctx, "/foryou", q)
 	if err == nil {
 		c.catalog.Record(songs)
 	}

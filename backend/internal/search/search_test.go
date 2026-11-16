@@ -150,11 +150,11 @@ func TestSearchTimeoutAndUnreachable(t *testing.T) {
 func TestRadio(t *testing.T) {
 	f := newFake(t, okHandler)
 	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
-	songs, err := c.Radio(context.Background(), "seedseedsee", 5)
+	songs, err := c.Radio(context.Background(), "seedseedsee", 5, false)
 	if err != nil || len(songs) != 1 {
 		t.Fatalf("songs=%v err=%v", songs, err)
 	}
-	if got := f.last.Load().(string); got != "/radio?limit=5&videoId=seedseedsee" {
+	if got := f.last.Load().(string); got != "/radio?limit=5&videoId=seedseedsee&videos=false" {
 		t.Errorf("upstream got %q", got)
 	}
 }
@@ -194,7 +194,7 @@ func TestCatalogRecordsSearchAndRadio(t *testing.T) {
 	}
 	// Cache hits also refresh the catalog; radio results are recorded too.
 	c2 := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
-	if _, err := c2.Radio(context.Background(), "seedseedsee", 5); err != nil {
+	if _, err := c2.Radio(context.Background(), "seedseedsee", 5, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := c2.Lookup("aaaaaaaaaaa"); !ok {
@@ -276,15 +276,15 @@ func TestForYouClient(t *testing.T) {
 		okHandler(w, nil)
 	})
 	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
-	songs, err := c.ForYou(context.Background(), 25)
-	if err != nil || len(songs) != 1 || f.last.Load().(string) != "/foryou?limit=25" {
+	songs, err := c.ForYou(context.Background(), 25, []string{"aaaaaaaaaaa", "bbbbbbbbbbb"}, true)
+	if err != nil || len(songs) != 1 || f.last.Load().(string) != "/foryou?exclude=aaaaaaaaaaa%2Cbbbbbbbbbbb&limit=25&videos=true" {
 		t.Fatalf("foryou = %v %v (%v)", songs, err, f.last.Load())
 	}
 	if _, ok := c.Lookup("aaaaaaaaaaa"); !ok {
 		t.Fatal("for-you tracks must be recorded in the catalog")
 	}
 	connected = false
-	_, err = c.ForYou(context.Background(), 25)
+	_, err = c.ForYou(context.Background(), 25, nil, true)
 	if !errors.Is(err, ErrNotConnected) || ErrNotConnected.ErrorCode() != "not_connected" {
 		t.Fatalf("not connected err = %v", err)
 	}
@@ -340,7 +340,7 @@ func TestLyricsAndLoginExpired(t *testing.T) {
 	if _, err := c.LikeStatus(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrLoginExpired) || ErrLoginExpired.ErrorCode() != "login_expired" {
 		t.Fatalf("expired login: %v", err)
 	}
-	if _, err := c.ForYou(context.Background(), 5); !errors.Is(err, ErrLoginExpired) {
+	if _, err := c.ForYou(context.Background(), 5, nil, true); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("expired login (foryou): %v", err)
 	}
 }

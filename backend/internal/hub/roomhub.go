@@ -79,7 +79,9 @@ type RoomHub struct {
 	importing     bool
 	refilling     bool
 	refillRetryAt time.Time
-	exhaustedSeed string // radio for this seed added nothing new; wait for a different seed
+	// Radio seeds that added nothing new since the main seed (the current song) last changed.
+	exhausted    map[string]bool
+	exhaustedFor string
 	// forYouSkip: ForYou added nothing new (or failed) for this seed (skipKey): use radio for it.
 	forYouSkip string
 	likeFor    string // video whose like state was last sent to the host tab
@@ -660,19 +662,31 @@ func (rh *RoomHub) maybeRefill() {
 	// With a YouTube Music account connected, autoplay follows the account's taste (its mixes and
 	// likes) instead of the current song's radio, so one guest's request doesn't steer the party.
 	// It needs no seed song, so a brand-new party fills its queue (and starts playing) right away.
+	allowVideos := !r.RejectVideos
 	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != skipKey(seed) && now.UnixNano() >= rh.h.forYouOffUntil.Load() {
 		rh.refilling = true
-		ctx := rh.ctx
+		ctx, exclude := rh.ctx, r.AutoplayExclude()
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			songs, err := fy.ForYou(ctx, RadioLimit)
+			songs, err := fy.ForYou(ctx, RadioLimit, exclude, allowVideos)
 			rh.post(cmdRadio{seed: seed, songs: songs, err: err, forYou: true})
 		}()
 		return
 	}
-	// Song radio needs a seed: the current song, the last one played, or the top request.
-	if rh.h.radio == nil || seed == "" || seed == rh.exhaustedSeed {
+	// Song radio needs a seed: the current song, else recently played ones, else a request. Seeds
+	// that gave nothing new are skipped until the current song changes.
+	if rh.exhaustedFor != seed {
+		rh.exhausted, rh.exhaustedFor = map[string]bool{}, seed
+	}
+	radioSeed := ""
+	for _, s := range r.RadioSeeds(6) {
+		if !rh.exhausted[s] {
+			radioSeed = s
+			break
+		}
+	}
+	if rh.h.radio == nil || radioSeed == "" {
 		return
 	}
 	rh.refilling = true
@@ -680,8 +694,8 @@ func (rh *RoomHub) maybeRefill() {
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		songs, err := radio.Radio(ctx, seed, RadioLimit)
-		rh.post(cmdRadio{seed: seed, songs: songs, err: err})
+		songs, err := radio.Radio(ctx, radioSeed, RadioLimit, allowVideos)
+		rh.post(cmdRadio{seed: radioSeed, songs: songs, err: err})
 	}()
 }
 
@@ -714,9 +728,16 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 		return
 	}
 	if added == 0 {
-		// Same seed would return the same tracks: wait until the seed changes (next song).
-		rh.exhaustedSeed = res.seed
-		rh.refillRetryAt = now.Add(opts.RefillBackoff)
+		// Same seed would return the same tracks: try the next seed right away; once every seed is
+		// used up, wait for the current song to change.
+		if rh.exhausted == nil {
+			rh.exhausted = map[string]bool{}
+		}
+		rh.exhausted[res.seed] = true
+		rh.maybeRefill()
+		if !rh.refilling {
+			rh.refillRetryAt = now.Add(opts.RefillBackoff)
+		}
 		return
 	}
 	source := "radio"

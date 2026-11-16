@@ -124,6 +124,8 @@ try {
   check(splitTip && /resize/i.test(splitTip), 'hovering the resize wall explains it', splitTip ?? '')
 
   // 5d. Play now (host): any queued song starts right away.
+  const heroH = async () => [(await host.locator('[data-testid=now-playing]').boundingBox())?.height ?? 0, (await carla.locator('[data-testid=guest-now-playing]').boundingBox())?.height ?? 0]
+  const heightsBefore = await heroH()
   const pick = host.locator('[data-testid=queue-item]').nth(3)
   const pickTitle = await pick.getAttribute('data-title')
   await pick.hover()
@@ -132,6 +134,9 @@ try {
   await pick.locator('[data-testid=row-play-now]').click()
   check(await waitFor(async () => (await host.locator('[data-testid=now-title]').textContent()) === pickTitle && (await carla.locator('[data-testid=guest-now-title]').textContent()) === pickTitle, 10000), 'Play now starts that song for everyone', `${pickTitle} · tip: ${playTip}`)
   await unlockHostSound(host)
+  await sleep(500)
+  const heightsAfter = await heroH()
+  check(Math.abs(heightsAfter[0] - heightsBefore[0]) < 1 && Math.abs(heightsAfter[1] - heightsBefore[1]) < 1, 'Now Playing keeps the same height from song to song (host and guest)', `host ${heightsBefore[0]} -> ${heightsAfter[0]}, guest ${heightsBefore[1]} -> ${heightsAfter[1]}`)
 
   // 6. Secret animations: off by default; 10 quick logo clicks turn them on (this device only).
   check((await carla.getAttribute('[data-testid=effects-layer]', 'data-effects')) === 'off' && (await carla.locator('[data-testid=effects-menu]').count()) === 0, 'animations are off by default (and hidden)')

@@ -30,13 +30,18 @@ docker build -q -t synthicate-search "$ROOT/search-service" >/dev/null
 
 cat <<EOF
 
-${c_bold}Copy your YouTube Music request headers:${c_off}
-  1. In Chrome, open ${c_bold}https://music.youtube.com${c_off} signed in to YOUR account.
-  2. Press ${c_bold}F12${c_off} → ${c_bold}Network${c_off} tab. Type ${c_bold}browse${c_off} in the filter box.
-  3. Click ${c_bold}Library${c_off} (or Home) in YouTube Music so a request named "browse" appears.
-  4. Click it → ${c_bold}Headers${c_off} → scroll to ${c_bold}Request Headers${c_off}. Select everything in that
-     section (from ":authority" / "accept" down to the last line) and copy it.
-  5. Paste it below${c_bold} (here in this terminal only)${c_off}, press Enter, then ${c_bold}Ctrl-D${c_off}.
+${c_bold}Copy a YouTube Music login that lasts (about 3 minutes):${c_off}
+  Chrome replaces the login cookies of a normal window within minutes, which breaks a copied
+  login. A private window that you close right after copying keeps it working much longer.
+
+  1. Open a ${c_bold}new Incognito window${c_off}: in Chrome press ${c_bold}Ctrl+Shift+N${c_off}.
+  2. In that window go to ${c_bold}https://music.youtube.com${c_off} and ${c_bold}sign in${c_off} to YOUR account.
+  3. Press ${c_bold}F12${c_off} -> ${c_bold}Network${c_off} tab. Type ${c_bold}browse${c_off} in the filter box.
+  4. Click ${c_bold}Library${c_off} in YouTube Music so a request named "browse" appears in the list.
+  5. Click that request -> ${c_bold}Headers${c_off} -> scroll to ${c_bold}Request Headers${c_off}. Select everything in
+     that section (from the first line down to the last one) and copy it (Ctrl+C).
+  6. Paste it below ${c_bold}(here in this terminal only, never in a chat)${c_off}, press Enter, then ${c_bold}Ctrl-D${c_off}.
+  7. ${c_bold}Close the Incognito window${c_off} with the X. Do ${c_bold}not${c_off} click "Sign out" (that ends the login).
 
 EOF
 

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,17 +68,23 @@ func (m *memStore) snapshot(code string) *room.Room {
 }
 
 type fakeRadio struct {
-	mu    sync.Mutex
-	songs []room.Song
-	err   error
-	seeds []string
-	gate  chan struct{} // if non-nil, Radio waits for it
+	mu     sync.Mutex
+	songs  []room.Song
+	err    error
+	seeds  []string
+	videos []bool                 // allowVideos of each call
+	bySeed map[string][]room.Song // if set, per-seed results (else songs)
+	gate   chan struct{}          // if non-nil, Radio waits for it
 }
 
-func (f *fakeRadio) Radio(ctx context.Context, videoID string, _ int) ([]room.Song, error) {
+func (f *fakeRadio) Radio(ctx context.Context, videoID string, _ int, allowVideos bool) ([]room.Song, error) {
 	f.mu.Lock()
 	f.seeds = append(f.seeds, videoID)
+	f.videos = append(f.videos, allowVideos)
 	gate, songs, err := f.gate, f.songs, f.err
+	if f.bySeed != nil {
+		songs = f.bySeed[videoID]
+	}
 	f.mu.Unlock()
 	if gate != nil {
 		select {
@@ -1370,16 +1377,20 @@ func TestParseImportTarget(t *testing.T) {
 // --- Phase 11: personalized autoplay, mix import, co-host ---------------------------------------
 
 type fakeForYou struct {
-	mu    sync.Mutex
-	songs []room.Song
-	err   error
-	calls int
+	mu       sync.Mutex
+	songs    []room.Song
+	err      error
+	calls    int
+	excludes [][]string
+	videos   []bool
 }
 
-func (f *fakeForYou) ForYou(context.Context, int) ([]room.Song, error) {
+func (f *fakeForYou) ForYou(_ context.Context, _ int, exclude []string, allowVideos bool) ([]room.Song, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.excludes = append(f.excludes, exclude)
+	f.videos = append(f.videos, allowVideos)
 	return f.songs, f.err
 }
 
@@ -1673,3 +1684,50 @@ func (expiredAccount) LikeStatus(context.Context, string) (bool, error) {
 	return false, codeErr("login_expired")
 }
 func (expiredAccount) Rate(context.Context, string, bool) error { return codeErr("login_expired") }
+
+// --- autoplay: fresh picks, songs when videos are off, never stuck on one seed ---------------------
+
+func TestForYouGetsExcludeListAndVideoSetting(t *testing.T) {
+	fy := &fakeForYou{songs: []room.Song{song("f1")}}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 3 })
+	h := e.host()
+	h.expectQueue("for-you pick", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 })
+	h.send(TypeHostVideos, VideosPayload{Accept: false}, "")
+	h.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	eventually(t, "for-you asked for songs only, without what's queued", func() bool {
+		fy.mu.Lock()
+		defer fy.mu.Unlock()
+		for i, v := range fy.videos {
+			if !v && slices.Contains(fy.excludes[i], song("f1").VideoID) && slices.Contains(fy.excludes[i], song("s2").VideoID) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestRadioTriesTheNextSeedWhenOneGivesNothing(t *testing.T) {
+	// Videos off, queue cleared, current song skipped: the last song's radio gives nothing usable,
+	// so autoplay must move on to an earlier song instead of going silent.
+	e := newEnv(t, func(o *Options) { o.AutoplayTarget = 2; o.RefillBackoff = time.Hour })
+	e.radio.bySeed = map[string][]room.Song{
+		song("s1").VideoID: {song("a1"), song("a2")},
+		song("s2").VideoID: {}, // nothing new from s2's radio
+	}
+	h := e.host()
+	h.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	current := h.expectNowPlaying("s1", func(p NowPlayingPayload) bool { return p.Item != nil }).Item.ID
+	h.expectQueue("autoplay from s1", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	h.send(TypeHostClearQueue, struct{}{}, "")
+	h.expectQueue("cleared", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+	h.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	h.send(TypeHostSkip, CurrentItemPayload{CurrentItemID: current}, "") // s2 plays; s1 is history
+	e.radio.mu.Lock()
+	e.radio.bySeed[song("s1").VideoID] = []room.Song{song("b1"), song("b2")}
+	e.radio.mu.Unlock()
+	q := h.expectQueue("filled from an earlier seed", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	if titles(q) != "Song b1,Song b2" {
+		t.Fatalf("queue = %s (seeds tried: %v)", titles(q), e.radio.seedList())
+	}
+}

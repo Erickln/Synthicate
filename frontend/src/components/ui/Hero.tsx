@@ -50,17 +50,18 @@ export function NowPlayingInfo({
       {item && size === 'md' ? (
         // The host's hero: title on the left, artist + tags + Like on the right (wraps below when narrow).
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2" data-testid="hero-row">
-          <h2 className="min-w-0 flex-[1_1_13rem] text-2xl font-black leading-tight tracking-tight xl:text-4xl">
+          {/* Fixed size whatever the song: the title always takes 2 lines, the details 3 rows. */}
+          <h2 className="h-[2lh] min-w-0 flex-[1_1_13rem] overflow-hidden text-2xl font-black leading-tight tracking-tight xl:text-4xl">
             <span className="line-clamp-2 break-words" data-testid={titleTestid}>
               <SongLink song={item.song} />
             </span>
           </h2>
           <div className="flex min-w-0 flex-[0_1_15rem] flex-col items-end gap-1 text-right" data-testid="hero-meta">
-            <div className="flex max-w-full items-center gap-2">
+            <div className="flex h-10 max-w-full items-center gap-2">
               <ArtistLink song={item.song} className="truncate text-base font-semibold text-ink/90 xl:text-xl" />
               {aside}
             </div>
-            <p className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-sm text-muted">
+            <p className="flex h-6 max-w-full flex-nowrap items-center justify-end gap-x-2 overflow-hidden whitespace-nowrap text-sm text-muted">
               <KindBadge song={item.song} />
               {!item.isAutoplay && <span>{t.queue.requestedBy}</span>}
               <AddedByLabel item={item} />
@@ -71,12 +72,14 @@ export function NowPlayingInfo({
                 </>
               )}
             </p>
-            <ItemBadges item={item} />
+            <div className="flex h-6 justify-end overflow-hidden">
+              <ItemBadges item={item} />
+            </div>
           </div>
         </div>
       ) : item ? (
         <div className="min-w-0">
-          <h2 className={`font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : 'text-2xl lg:text-3xl'}`}>
+          <h2 className={`h-[2lh] overflow-hidden font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : 'text-2xl lg:text-3xl'}`}>
             <span className="line-clamp-2 break-words" data-testid={titleTestid}>
               <SongLink song={item.song} />
             </span>
@@ -84,7 +87,7 @@ export function NowPlayingInfo({
           <p className={`mt-1 truncate font-medium text-ink/85 ${size === 'xl' ? 'text-xl' : 'text-lg'}`}>
             <ArtistLink song={item.song} />
           </p>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+          <p className="mt-1.5 flex h-6 flex-nowrap items-center gap-x-2 overflow-hidden whitespace-nowrap text-sm text-muted">
             <KindBadge song={item.song} />
             {!item.isAutoplay && <span>{t.queue.requestedBy}</span>}
             <AddedByLabel item={item} />
@@ -95,10 +98,12 @@ export function NowPlayingInfo({
               </>
             )}
           </p>
-          <ItemBadges item={item} />
+          <div className="h-6 overflow-hidden">
+            <ItemBadges item={item} />
+          </div>
         </div>
       ) : (
-        <p className="text-xl font-semibold text-muted">{empty}</p>
+        <p className={`flex items-center text-xl font-semibold text-muted ${size === 'md' ? 'min-h-24' : 'min-h-36'}`}>{empty}</p>
       )}
       {children}
     </section>
