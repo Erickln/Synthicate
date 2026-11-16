@@ -229,7 +229,6 @@ type QueueItemDTO struct {
 	ByHost     bool      `json:"byHost"`   // "Host pick"
 	Pinned     bool      `json:"pinned"`   // "Pinned by host"
 	Imported   bool      `json:"imported"` // from a playlist import ("Playlist")
-	CanVote    bool      `json:"canVote"`  // false only for the person who imported it
 }
 
 type QueueUpdatedPayload struct {
@@ -271,7 +270,6 @@ func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
 		ByHost:     it.ByHost,
 		Pinned:     it.Pinned,
 		Imported:   it.Imported,
-		CanVote:    !it.ImportedBy(viewerGuestID),
 	}
 	for _, v := range it.Voters {
 		if v == viewerGuestID {

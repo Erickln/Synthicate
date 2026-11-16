@@ -98,6 +98,29 @@ select option {
   background: #fff;
 }
 
+/* The hero's big volume slider: thicker track, bigger thumb. */
+.range-xl {
+  appearance: none;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background: linear-gradient(to right, var(--color-accent) var(--fill, 50%), rgb(255 255 255 / 0.15) var(--fill, 50%));
+}
+.range-xl::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 5px rgb(240 48 111 / 0.35);
+}
+.range-xl::-moz-range-thumb {
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 0;
+  border-radius: 9999px;
+  background: #fff;
+}
+
 /* Player iframe fills its 16:9 box. */
 .yt-fill,
 .yt-fill > div,

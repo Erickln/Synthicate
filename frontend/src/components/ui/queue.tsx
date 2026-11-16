@@ -1,8 +1,8 @@
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import { t } from '../../i18n/en'
-import { displayName, voteState } from '../../lib/format'
+import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
-import { ListIcon, LockIcon, PinIcon, RadioIcon, StarIcon, VoteIcon } from '../icons'
+import { ListIcon, PinIcon, RadioIcon, StarIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
 
 /** Pinned / Host pick / Playlist badges (queue rows and the hero). */
@@ -55,11 +55,9 @@ export function AddedByLabel({ item }: { item: QueueItem }) {
 }
 
 /**
- * The big upvote button. Locked (disabled, with a padlock) for whoever imported the song;
- * `onVote` undefined renders a read-only count (the host's clean stream view).
+ * The big upvote button; `onVote` undefined renders a read-only count (the host's clean stream).
  */
 export function VoteButton({ item, onVote, pending = false }: { item: QueueItem; onVote?: () => void; pending?: boolean }) {
-  const state = voteState(item)
   if (!onVote)
     return (
       <span className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl bg-surface-2 text-sm font-bold text-ink" data-testid="vote-count">
@@ -67,26 +65,20 @@ export function VoteButton({ item, onVote, pending = false }: { item: QueueItem;
         {item.votes}
       </span>
     )
-  const locked = state === 'locked'
-  const label = locked ? t.queue.importLocked : `${state === 'voted' ? t.guest.unvote : t.guest.vote} (${t.guest.votes(item.votes)})`
+  const label = `${item.votedByMe ? t.guest.unvote : t.guest.vote} (${t.guest.votes(item.votes)})`
   return (
     <button
       onClick={onVote}
-      disabled={pending || locked}
-      aria-pressed={state === 'voted'}
+      disabled={pending}
+      aria-pressed={item.votedByMe}
       aria-label={label}
       title={label}
       data-testid="vote-button"
-      data-locked={locked}
       className={`flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl text-base font-bold transition active:scale-95 disabled:cursor-not-allowed ${
-        state === 'voted'
-          ? 'bg-accent-grad text-white shadow-lg shadow-accent/30'
-          : locked
-            ? 'bg-surface-2 text-muted/70'
-            : 'bg-surface-2 text-ink hover:bg-white/15'
+        item.votedByMe ? 'bg-accent-grad text-white shadow-lg shadow-accent/30' : 'bg-surface-2 text-ink hover:bg-white/15'
       } ${pending ? 'opacity-60' : ''}`}
     >
-      {locked ? <LockIcon className="h-5 w-5" /> : <VoteIcon className="h-6 w-6" />}
+      <VoteIcon className="h-6 w-6" />
       {item.votes}
     </button>
   )
@@ -141,7 +133,6 @@ export function QueueRow({
       data-autoplay={item.isAutoplay}
       data-by-host={item.byHost}
       data-imported={item.imported}
-      data-can-vote={item.canVote}
       data-dim={dim}
     >
       {leading}

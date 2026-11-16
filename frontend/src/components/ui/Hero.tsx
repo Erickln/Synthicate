@@ -38,7 +38,8 @@ export function NowPlayingInfo({
   empty: string
   testid: string
   titleTestid: string
-  size?: 'lg' | 'xl'
+  /** md: compact (the host's half-width hero), lg: default, xl: big. */
+  size?: 'md' | 'lg' | 'xl'
   children?: ReactNode
 }) {
   return (
@@ -57,12 +58,12 @@ export function NowPlayingInfo({
       </div>
       {item ? (
         <div className="min-w-0">
-          <h2 className={`font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : 'text-2xl lg:text-3xl'}`}>
+          <h2 className={`font-black leading-tight tracking-tight ${size === 'xl' ? 'text-2xl md:text-3xl xl:text-4xl' : size === 'md' ? 'text-2xl xl:text-3xl' : 'text-2xl lg:text-3xl'}`}>
             <span className="line-clamp-2 break-words" data-testid={titleTestid}>
               {item.song.title}
             </span>
           </h2>
-          <p className={`mt-1 truncate font-medium text-ink/85 ${size === 'xl' ? 'text-xl' : 'text-lg'}`}>{item.song.artist}</p>
+          <p className={`mt-1 truncate font-medium text-ink/85 ${size === 'xl' ? 'text-xl' : size === 'md' ? 'text-base' : 'text-lg'}`}>{item.song.artist}</p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
             <KindBadge song={item.song} />
             {!item.isAutoplay && <span>{t.queue.requestedBy}</span>}

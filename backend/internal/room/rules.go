@@ -39,7 +39,6 @@ const (
 	CodeInvalidSong    = "invalid_song"
 	CodeInvalidLimit   = "invalid_message"
 	CodeVideosDisabled = "videos_disabled"
-	CodeCannotVoteImp  = "cannot_vote_import"
 )
 
 // RuleError is a rejected action with a client-facing code.
@@ -116,9 +115,6 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 	if i := r.indexByVideo(s.VideoID); i >= 0 {
 		it := &r.Queue[i]
 		if !it.IsAutoplay {
-			if it.ImportedBy(a.GuestID) {
-				return errImporterVote
-			}
 			if slices.Contains(it.Voters, a.GuestID) {
 				return ruleErr(CodeAlreadyVoted, "you already voted for that song")
 			}
@@ -213,9 +209,6 @@ func (r *Room) ToggleVote(guestID, itemID string) (bool, error) {
 		return false, ruleErr(CodeItemNotFound, "that song is no longer in the queue")
 	}
 	it := &r.Queue[i]
-	if it.ImportedBy(guestID) {
-		return false, errImporterVote
-	}
 	voted := false
 	if j := slices.Index(it.Voters, guestID); j >= 0 {
 		it.Voters = slices.Delete(it.Voters, j, j+1)
@@ -236,10 +229,6 @@ func (r *Room) RemoveItem(itemID string) error {
 	r.Queue = slices.Delete(r.Queue, i, i+1)
 	return nil
 }
-
-// errImporterVote: playlist imports start at 0 votes and the importer can't vote them up, so a
-// big import can't crowd out guests' requests.
-var errImporterVote = ruleErr(CodeCannotVoteImp, "you imported this song, so you can't vote for it")
 
 // SortQueue lays out the queue. Unpinned songs are ordered by: votes desc, then the tier (real
 // requests and imports before autoplay), the adder with the fewest songs played so far (fairness),
@@ -537,7 +526,7 @@ func (r *Room) AddImported(songs []Song, a Actor, now time.Time, newID func() st
 			ID:       newID(),
 			Song:     s,
 			AddedBy:  &Guest{GuestID: a.GuestID, Nickname: a.Nickname},
-			Voters:   []string{}, // imports start at 0 votes; only other people can vote them up
+			Voters:   []string{}, // imports start at 0 votes, so they don't crowd out requests
 			AddedAt:  now,
 			Seq:      r.nextSeq(),
 			ByHost:   a.IsHost,

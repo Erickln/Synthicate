@@ -195,14 +195,15 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
             <div className="mx-auto w-full max-w-[calc((100vh_-_26rem)*16/9)] min-w-0">
               <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
             </div>
-            <div className="flex flex-wrap items-end gap-x-5 gap-y-3 px-2 pb-1">
-              <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" />
-              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full lg:w-60" />}
+            <div className="flex flex-col gap-3 px-2 pb-1">
+              <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" size="md" />
+              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
             </div>
           </section>
 
           {controlsVisible && (
             <ControlsPanel
+              showTitle={false}
               disabled={!online}
               hasSong={!!nowPlaying}
               paused={paused}

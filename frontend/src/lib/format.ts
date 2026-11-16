@@ -31,9 +31,3 @@ export function largeArt(url: string | undefined, size = 544): string {
   if (/googleusercontent\.com|ggpht\.com/.test(url)) return url.replace(/=w\d+-h\d+/, `=w${size}-h${size}`)
   return url.replace(/\/(default|mqdefault)\.(jpg|webp)(\?.*)?$/, '/hqdefault.$2')
 }
-
-/** Vote button state for a queue item: whoever imported a song can't vote for it. */
-export function voteState(item: { votedByMe: boolean; canVote?: boolean }): 'locked' | 'voted' | 'open' {
-  if (item.canVote === false) return 'locked'
-  return item.votedByMe ? 'voted' : 'open'
-}

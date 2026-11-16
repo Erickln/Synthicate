@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, joinUrl, largeArt, resolvePublicBase, voteState } from './format'
+import { formatDuration, joinUrl, largeArt, resolvePublicBase } from './format'
 
 describe('resolvePublicBase', () => {
   const origin = 'http://localhost:8090'
@@ -31,14 +31,5 @@ describe('largeArt', () => {
     expect(largeArt('https://i.ytimg.com/vi/abc/default.jpg?sqp=1')).toBe('https://i.ytimg.com/vi/abc/hqdefault.jpg')
     expect(largeArt('https://i.ytimg.com/vi/abc/sddefault.jpg')).toBe('https://i.ytimg.com/vi/abc/sddefault.jpg')
     expect(largeArt(undefined)).toBe('')
-  })
-})
-
-describe('voteState', () => {
-  it('locks the vote for whoever imported the song', () => {
-    expect(voteState({ votedByMe: false, canVote: false })).toBe('locked')
-    expect(voteState({ votedByMe: true, canVote: true })).toBe('voted')
-    expect(voteState({ votedByMe: false, canVote: true })).toBe('open')
-    expect(voteState({ votedByMe: false })).toBe('open') // older servers without canVote
   })
 })

@@ -27,7 +27,7 @@ This builds the app, starts everything, opens a temporary public link through a 
 4. Press **Ctrl-C** in the terminal to stop everything.
 
 Notes:
-- The public link is **new every time**. The QR code on the Host screen always shows the current one.
+- **The public link stays the same between parties.** Ctrl-C stops the party but keeps the Cloudflare tunnel running, so the next `./scripts/party.sh` reuses it. You get a new link only after restarting the PC/WSL, if Cloudflare drops it (a new one opens by itself), or with `--new-tunnel`. `./scripts/party.sh --stop-tunnel` closes it. The QR code on the Host screen always shows the current link.
 - Rooms are saved between runs (Docker volume `democrajam-mongo`). `./scripts/party.sh --reset-data` wipes them.
 - `--no-tunnel` runs local-only. `--no-open` doesn't open the browser. Ports can be changed with `PARTY_PORT`, `PARTY_MONGO_PORT` and `PARTY_SEARCH_PORT`.
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
@@ -35,7 +35,7 @@ Notes:
 - Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` clean stream (hides the toolbar, controls and buttons).
 - **Queue order:** most votes first. On a tie, requests and imports come before autoplay picks, then whoever has had fewer songs played, then the oldest. Autoplay picks look dimmed until someone votes for one, and an upvoted pick can pass unvoted requests. Songs the host drags stay pinned to their slot.
 - **Moderators:** in the people list, click **Make moderator** next to a friend. They get moderator controls under Now Playing to skip, pause, restart, lock and set songs per person, plus reorder, remove and ban from the queue. They can't end the party, clear the queue, change the video setting, import playlists or promote others.
-- **Playlist import:** in the controls, paste a playlist link, **or a song link** (`music.youtube.com/watch?v=…`) to import that song's mix (up to 50 songs). A playlist adds up to 200 tracks. Imported songs start with **0 votes** and you can't vote for them yourself, so friends' requests stay ahead until someone votes an import up. Auto-generated playlists (`RDCLAK…`) only import with your account connected (see below).
+- **Playlist import:** in the controls, paste a playlist link, **or a song link** (`music.youtube.com/watch?v=…`) to import that song's mix (up to 50 songs). A playlist adds up to 200 tracks. Imported songs start with **0 votes**, so friends' requests stay ahead until someone (you too) votes an import up. Auto-generated playlists (`RDCLAK…`) only import with your account connected (see below).
 - **Copy public link** puts the friends' link on your clipboard. **Accept music videos** decides whether official music videos (not just songs) can be queued.
 - Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 

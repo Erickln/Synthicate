@@ -45,9 +45,14 @@ docker run -it --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth"
 chmod 600 "$AUTH_FILE"
 
 log "checking the login…"
-if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth:ro" democrajam-search python -c '
+# Drop header lines Chrome adds that break signed-in requests (e.g. content-encoding), then verify.
+if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$AUTH_DIR:/auth" democrajam-search python -c '
+import json
+from app.main import clean_auth_headers
 from ytmusicapi import YTMusic
-y = YTMusic("/auth/browser.json")
+headers = clean_auth_headers(json.load(open("/auth/browser.json")))
+json.dump(headers, open("/auth/browser.json", "w"), indent=2, sort_keys=True)
+y = YTMusic(auth=headers)
 liked = y.get_liked_songs(limit=5).get("tracks") or []
 print(f"signed in: {len(liked)}+ liked songs visible")
 '; then

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
 import app.main as main_mod
-from app.main import app, get_ytm, get_ytm_auth, home_mix_ids
+from app.main import app, clean_auth_headers, get_ytm, get_ytm_auth, home_mix_ids, home_picks
 
 SEARCH_RESULTS = [
     {
@@ -133,7 +133,7 @@ def make_client():
         app.dependency_overrides[get_ytm] = lambda: fake
         app.dependency_overrides[get_ytm_auth] = lambda: account
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
-        main_mod._mix_ids_cache.update(at=0.0, ids=[])
+        main_mod._home_cache.update(at=0.0, mixes=[], seeds=[])
         return TestClient(app, raise_server_exceptions=False)
 
     yield _make
@@ -323,12 +323,40 @@ def test_foryou_merges_mixes_radio_and_likes(make_client):
     resp = make_client(FakeYTMusic(), account=account).get("/foryou", params={"limit": 20})
     assert resp.status_code == 200, resp.text
     ids = {s["videoId"] for s in resp.json()}
-    assert {"m1m1m1m1m1m", "r1r1r1r1r1r", "l1l1l1l1l1l"} <= ids  # mix, radio from a liked song, a liked song
+    assert {"m1m1m1m1m1m", "r1r1r1r1r1r", "l1l1l1l1l1l"} <= ids  # mix, radio from a quick pick, a liked song
     assert "m2m2m2m2m2m" not in ids and "r2r2r2r2r2r" not in ids  # uploads and too-long dropped
     assert len(ids) == len(resp.json())  # de-duplicated
     kinds = [c[0] for c in account.calls]
-    assert kinds.count("watch_playlist") == 2 and "home" in kinds and ("radio", "l1l1l1l1l1l", True, 20) in account.calls
+    assert kinds.count("watch_playlist") == 2 and "home" in kinds and ("radio", "qqqqqqqqqqq", True, 20) in account.calls
 
 
 def test_foryou_upstream_failure(make_client):
     assert_error(make_client(FakeYTMusic(), account=FakeYTMusic(fail=True)).get("/foryou"), 502, "upstream_error")
+
+
+def test_home_picks_ranks_mixes_and_collects_seeds():
+    home = [
+        {"title": "Listen again", "contents": [
+            {"title": "Discover Mix", "playlistId": "RDTMAKdiscover1"},
+            {"title": "Chill Supermix", "playlistId": "RDTMAKchillsup1"},
+            {"title": "A song", "videoId": "aaaaaaaaaaa"},
+        ]},
+        {"title": "Quick picks", "contents": [{"title": "Pick", "videoId": "bbbbbbbbbbb"}]},
+        {"title": "Mixed for you", "contents": [{"title": "Dreamy Haze", "playlistId": "RDTMAKdreamy01"}]},
+        {"title": "Mindful instrumentals", "contents": [{"title": "x", "playlistId": "RDCLAKnotmine"}]},
+        {"title": "Forgotten favorites", "contents": [{"title": "Archive Mix", "playlistId": "RDTMAKarchive1"}]},
+    ]
+    mixes, seeds = home_picks(home)
+    assert mixes == ["RDTMAKchillsup1", "RDTMAKdiscover1", "RDTMAKdreamy01", "RDTMAKarchive1"]
+    assert seeds == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+
+
+def test_clean_auth_headers_drops_what_breaks_signed_in_requests():
+    raw = {
+        "Cookie": "c", "Authorization": "a", "X-Goog-AuthUser": "0", "User-Agent": "ua",
+        "content-encoding": "gzip", "accept-encoding": "gzip, br, zstd", "content-type": "application/json",
+        "/youtubei/v1/browse?prettyPrint=false": "", "music.youtube.com": "", "sec-fetch-mode": "cors", "priority": "u=1",
+    }
+    assert clean_auth_headers(raw) == {"cookie": "c", "authorization": "a", "x-goog-authuser": "0", "user-agent": "ua"}
+    with pytest.raises(ValueError):
+        clean_auth_headers(["not", "a", "dict"])

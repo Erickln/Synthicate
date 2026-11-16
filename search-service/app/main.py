@@ -4,6 +4,7 @@ Internal only: called by the Go backend, never by browsers.
 """
 
 import asyncio
+import json
 import logging
 import os
 import random
@@ -60,6 +61,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+# Headers copied from Chrome can carry lines that break every signed-in request: a
+# `content-encoding: gzip` makes YouTube reject the (uncompressed) JSON body with 400, and newer
+# Chrome copies also include the request line and host as fake "header names".
+_DROP_HEADERS = {"content-encoding", "accept-encoding", "content-length", "content-type", "host", "priority"}
+
+
+def clean_auth_headers(raw: Any) -> dict[str, str]:
+    """Keep only real, safe request headers from a `ytmusicapi browser` headers file."""
+    if not isinstance(raw, dict):
+        raise ValueError("headers file must be a JSON object")
+    return {
+        k.lower(): str(v)
+        for k, v in raw.items()
+        if isinstance(k, str)
+        and re.fullmatch(r"[a-z0-9-]+", k.lower())
+        and k.lower() not in _DROP_HEADERS
+        and not k.lower().startswith("sec-")
+    }
+
+
 def load_account(settings: Settings) -> YTMusic | None:
     """The signed-in client, if a YouTube Music headers file is configured and readable."""
     path = settings.ytm_auth_file.strip()
@@ -69,7 +90,9 @@ def load_account(settings: Settings) -> YTMusic | None:
         logger.warning("YTM_AUTH_FILE %s not found: running without an account", path)
         return None
     try:
-        return YTMusic(auth=path, language=settings.ytm_language)
+        with open(path, encoding="utf-8") as f:
+            headers = clean_auth_headers(json.load(f))
+        return YTMusic(auth=headers, language=settings.ytm_language)
     except Exception:  # bad or expired file: never block startup
         logger.exception("couldn't load the YouTube Music account: running without it")
         return None
@@ -278,42 +301,51 @@ async def mix(
 
 # --- Personalized autoplay ("For you"), only with a connected account -----------------------
 
-MIX_IDS_TTL = 3600.0
-_mix_ids_cache: dict[str, Any] = {"at": 0.0, "ids": []}
+HOME_TTL = 3600.0
+_home_cache: dict[str, Any] = {"at": 0.0, "mixes": [], "seeds": []}
+_MIX_RANK = ("supermix", "discover mix")  # best first; then other personal mixes
+
+
+def home_picks(home: Any) -> tuple[list[str], list[str]]:
+    """From the account's YouTube Music home page: its personal mix playlist IDs (RDTMAK…, My
+    Supermix and Discover Mix first, then "Mixed for you", then any other) and personal song picks
+    ("Quick picks", "Your daily discover", "Listen again") to seed radio with."""
+    sections = home if isinstance(home, list) else []
+    ranked: list[tuple[int, int, str]] = []
+    seeds: list[str] = []
+    for order, section in enumerate(sections):
+        if not isinstance(section, dict):
+            continue
+        stitle = str(section.get("title") or "").lower()
+        for item in section.get("contents") or []:
+            if not isinstance(item, dict):
+                continue
+            pid, vid = item.get("playlistId"), item.get("videoId")
+            if isinstance(pid, str) and pid.startswith("RDTMAK"):
+                title = str(item.get("title") or "").lower()
+                rank = next((i for i, key in enumerate(_MIX_RANK) if key in title), None)
+                if rank is None:
+                    rank = len(_MIX_RANK) if "mixed for you" in stitle else len(_MIX_RANK) + 1
+                ranked.append((rank, order, pid))
+            elif isinstance(vid, str) and VIDEO_ID_RE.match(vid) and any(k in stitle for k in ("quick picks", "daily discover", "listen again")):
+                seeds.append(vid)
+    mixes = list(dict.fromkeys(pid for _, _, pid in sorted(ranked)))
+    return mixes, list(dict.fromkeys(seeds))
 
 
 def home_mix_ids(home: Any) -> list[str]:
-    """Playlist IDs of the account's "Mixed for you" mixes on the YouTube Music home page,
-    My Supermix first. Falls back to any personal mix (RDTMAK…) found on the page."""
-    sections = home if isinstance(home, list) else []
-    preferred: list[tuple[int, str]] = []
-    fallback: list[str] = []
-    for section in sections:
-        if not isinstance(section, dict):
-            continue
-        mixed = "mixed for you" in str(section.get("title") or "").lower()
-        for item in section.get("contents") or []:
-            if not isinstance(item, dict) or not isinstance(item.get("playlistId"), str):
-                continue
-            pid = item["playlistId"]
-            if mixed:
-                rank = 0 if "supermix" in str(item.get("title") or "").lower() else 1
-                preferred.append((rank, pid))
-            elif pid.startswith("RDTMAK"):
-                fallback.append(pid)
-    ids = [pid for _, pid in sorted(preferred, key=lambda x: x[0])] or fallback
-    return list(dict.fromkeys(ids))
+    return home_picks(home)[0]
 
 
-async def cached_mix_ids(auth: YTMusic, settings: Settings) -> list[str]:
+async def cached_home(auth: YTMusic, settings: Settings) -> tuple[list[str], list[str]]:
     now = time.monotonic()
-    if _mix_ids_cache["ids"] and now - _mix_ids_cache["at"] < MIX_IDS_TTL:
-        return list(_mix_ids_cache["ids"])
-    home = await call_upstream(lambda: auth.get_home(limit=6), settings, "home", timeout=settings.search_timeout_seconds * 2)
-    ids = home_mix_ids(home)
-    if ids:
-        _mix_ids_cache.update(at=now, ids=ids)
-    return ids
+    if (_home_cache["mixes"] or _home_cache["seeds"]) and now - _home_cache["at"] < HOME_TTL:
+        return list(_home_cache["mixes"]), list(_home_cache["seeds"])
+    home = await call_upstream(lambda: auth.get_home(limit=12), settings, "home", timeout=settings.search_timeout_seconds * 2)
+    mixes, seeds = home_picks(home)
+    if mixes or seeds:
+        _home_cache.update(at=now, mixes=mixes, seeds=seeds)
+    return mixes, seeds
 
 
 @app.get("/foryou", response_model=list[Song], responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
@@ -322,18 +354,19 @@ async def for_you(
     settings: SettingsDep,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 25,
 ) -> list[Song]:
-    """Tracks picked for the connected account: its "Mixed for you" mixes (My Supermix first),
-    personalized radio from one of its liked songs, and a few liked songs. Shuffled."""
+    """Tracks picked for the connected account: its personal mixes (My Supermix, Discover Mix,
+    "Mixed for you"), personalized radio from one of its Quick picks or liked songs, and a few
+    liked songs. Shuffled."""
     if auth is None:
         raise ApiError(409, "not_connected", "no YouTube Music account is connected")
     n = limit
     try:
-        mix_ids = await cached_mix_ids(auth, settings)
+        mix_ids, home_seeds = await cached_home(auth, settings)
     except ApiError:
-        mix_ids = []
+        mix_ids, home_seeds = [], []
     calls = [
         call_upstream(lambda pid=pid: auth.get_watch_playlist(playlistId=pid, limit=n), settings, "foryou mix")
-        for pid in mix_ids[:2]
+        for pid in mix_ids[:3]
     ]
     calls.append(call_upstream(lambda: auth.get_liked_songs(limit=100), settings, "liked songs"))
     results = await asyncio.gather(*calls, return_exceptions=True)
@@ -341,7 +374,7 @@ async def for_you(
     liked = [] if isinstance(liked_raw, BaseException) else [t for t in (liked_raw or {}).get("tracks") or [] if isinstance(t, dict)]
 
     radio_tracks: list[Any] = []
-    seeds = [t["videoId"] for t in liked if isinstance(t.get("videoId"), str) and VIDEO_ID_RE.match(t["videoId"])]
+    seeds = home_seeds or [t["videoId"] for t in liked if isinstance(t.get("videoId"), str) and VIDEO_ID_RE.match(t["videoId"])]
     if seeds:
         seed = random.choice(seeds)
         try:

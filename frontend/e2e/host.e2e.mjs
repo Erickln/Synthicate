@@ -56,6 +56,15 @@ try {
   check(hostZero && (await page.locator('[data-testid=sound-banner]').count()) === 0, 'host volume slider at 0 mutes (no "click for sound" banner)')
   await page.locator('[data-testid=volume-slider]').fill('100')
   check(await waitFor(async () => (await page.evaluate(() => window.__djHost?.muted())) === false, 5000), 'host slider back up unmutes')
+  // − / + buttons move the volume in steps of 5 and show the level number.
+  await page.click('[data-testid=volume-down]')
+  await page.click('[data-testid=volume-down]')
+  const down = await page.textContent('[data-testid=volume-value]')
+  await page.click('[data-testid=volume-up]')
+  await page.click('[data-testid=volume-up]')
+  const up = await page.textContent('[data-testid=volume-value]')
+  check(down === '90' && up === '100' && (await page.isDisabled('[data-testid=volume-up]')), 'volume − / + buttons step by 5 (+ disabled at 100)', `${down} -> ${up}`)
+  await closeOverlays()
 
   // 2b. Copy public link (host only) puts the base URL on the clipboard
   await adminClick('ctl-copy-url')
@@ -209,11 +218,11 @@ try {
   // order is votes, then tier (requests/imports before autoplay).
   const snapshot = () => page.$$eval('[data-testid=queue-item]', (els) => els.map((e) => ({
     title: e.dataset.title, votes: Number(e.dataset.votes), imported: e.dataset.imported === 'true', autoplay: e.dataset.autoplay === 'true',
-    pinned: e.dataset.pinned === 'true', dim: e.dataset.dim === 'true', locked: e.querySelector('[data-testid=vote-button]')?.getAttribute('data-locked') === 'true',
+    pinned: e.dataset.pinned === 'true', dim: e.dataset.dim === 'true', voted: e.dataset.voted === 'true',
   })))
   let q = await snapshot()
   const imports = q.filter((r) => r.imported)
-  check(imports.length > 40 && imports.every((r) => r.votes === 0 && r.locked), 'imports start at 0 votes and the host\'s vote button is locked on them', `${imports.length} imports`)
+  check(imports.length > 40 && imports.every((r) => r.votes === 0), 'imports start at 0 votes', `${imports.length} imports`)
   const sortedOk = (rows) => rows.filter((r) => !r.pinned).every((r, i, a) => i === 0 || a[i - 1].votes > r.votes || (a[i - 1].votes === r.votes && (!a[i - 1].autoplay || r.autoplay)))
   check(sortedOk(q), 'queue is ordered by votes, then requests/imports before autoplay')
   // A guest votes for the last import: it jumps above every 0-vote song.
@@ -228,6 +237,16 @@ try {
     return i >= 0 && rows[i].votes === 1 && i < firstZero ? i + 1 : null
   }, 8000)
   check(jumped, 'a guest\'s vote lifts an import above every 0-vote song', `${target} -> #${jumped}`)
+  // The host (who imported them) can vote for an import too.
+  const own = imports[imports.length - 2].title
+  await page.locator(`[data-testid=queue-item][data-title="${own.replace(/"/g, '\\"')}"] [data-testid=vote-button]`).click()
+  const hostVoted = await waitFor(async () => {
+    const rows = await snapshot()
+    const i = rows.findIndex((r) => r.title === own)
+    const firstZero = rows.findIndex((r) => r.votes === 0 && !r.pinned)
+    return i >= 0 && rows[i].votes === 1 && rows[i].voted && i < firstZero ? i + 1 : null
+  }, 8000)
+  check(hostVoted, 'the host can vote for a song they imported', `${own} -> #${hostVoted}`)
   // The host upvotes an autoplay song: it passes the 0-vote imports and is no longer dimmed.
   q = await snapshot()
   const auto = q.find((r) => r.autoplay && r.votes === 0)
@@ -252,8 +271,8 @@ try {
   const mixToast = await waitFor(async () => (await page.getByText(/Added \d+ songs? from “Mix – /).count()) > 0, 40000)
   const mixText = mixToast ? await page.getByText(/Added \d+ songs? from “Mix – /).first().textContent() : ''
   await closeOverlays()
-  const afterMix = await waitFor(async () => { const rows = await snapshot(); const imp = rows.filter((r) => r.imported); return imp.length > importsBefore && imp.every((r) => r.locked) ? imp.length : null }, 10000)
-  check(mixToast && afterMix, 'a song link imports that song\'s mix (0 votes, host vote locked)', `${mixText} · imports ${importsBefore} -> ${afterMix}`)
+  const afterMix = await waitFor(async () => { const rows = await snapshot(); const imp = rows.filter((r) => r.imported); return imp.length > importsBefore ? imp.length : null }, 10000)
+  check(mixToast && afterMix, 'a song link imports that song\'s mix', `${mixText} · imports ${importsBefore} -> ${afterMix}`)
 
   // 11c. Clear queue (host only, with confirmation): empty, autoplay waits for the next song
   await adminClick('ctl-clear')

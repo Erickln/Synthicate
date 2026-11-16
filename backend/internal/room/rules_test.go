@@ -128,31 +128,24 @@ func TestPinsHoldOverVotes(t *testing.T) {
 	}
 }
 
-func TestImporterCannotVote(t *testing.T) {
+func TestImportsStartAtZeroAndAnyoneCanVote(t *testing.T) {
 	r := newRoom()
 	ids := seqIDs()
 	r.AddImported([]Song{song("i1"), song("i2")}, hostActor, t0, ids, 10)
-	it := r.Queue[0]
-	if len(it.Voters) != 0 || !it.Imported || !it.ImportedBy("guest-host") || it.ImportedBy("guest-a") {
+	if it := r.Queue[0]; len(it.Voters) != 0 || !it.Imported {
 		t.Fatalf("import item = %+v", it)
 	}
-	_, err := r.ToggleVote("guest-host", it.ID)
-	wantCode(t, err, CodeCannotVoteImp)
-	wantCode(t, r.AddSong(hostActor, song("i1"), t0, ids), CodeCannotVoteImp)
-	// Everyone else votes normally, by toggling or by adding the same song.
-	if _, err := r.ToggleVote("guest-mod", r.Queue[1].ID); err != nil {
-		t.Fatal(err)
+	// The importer (host) votes like anyone else, by toggling or by adding the same song.
+	if voted, err := r.ToggleVote("guest-host", r.Queue[1].ID); err != nil || !voted {
+		t.Fatalf("host vote on own import: %v %v", voted, err)
 	}
-	mustAdd(t, r, guest("a"), song("i2"), t0, ids)
-	if r.Queue[0].Song.Title != "Song i2" || len(r.Queue[0].Voters) != 2 || !r.Queue[0].Imported {
-		t.Fatalf("guest votes count and the song stays imported: %+v", r.Queue[0])
+	if r.Queue[0].Song.Title != "Song i2" || len(r.Queue[0].Voters) != 1 {
+		t.Fatalf("voted import first: %+v", r.Queue[0])
 	}
-	// A normal song the host added is votable by the host as usual.
-	mustAdd(t, r, hostActor, song("h1"), t0, ids)
-	for _, it := range r.Queue {
-		if it.Song.Title == "Song h1" && (it.ImportedBy("guest-host") || len(it.Voters) != 1) {
-			t.Fatalf("host's own request is a normal 1-vote song: %+v", it)
-		}
+	mustAdd(t, r, hostActor, song("i1"), t0, ids) // re-adding = upvote
+	mustAdd(t, r, guest("a"), song("i1"), t0, ids)
+	if r.Queue[0].Song.Title != "Song i1" || len(r.Queue[0].Voters) != 2 || !r.Queue[0].Imported {
+		t.Fatalf("votes add up and the song stays imported: %+v", r.Queue[0])
 	}
 }
 

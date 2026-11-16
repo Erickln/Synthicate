@@ -3,7 +3,7 @@ import { formatDuration } from '../../lib/format'
 import { addBlockReason, songStatus, type BlockReason } from '../../lib/guest'
 import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
-import { CheckIcon, CloseIcon, LockIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
+import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
 
 export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
@@ -139,14 +139,6 @@ function ResultAction({
   if (status.kind === 'queued') {
     const { item } = status
     const busy = isPending(item.id)
-    if (item.canVote === false) {
-      return (
-        <button disabled title={t.queue.importLocked} className={`${base} bg-surface-2 text-muted`} data-testid="result-action" data-state="import-locked">
-          <LockIcon className="h-4 w-4" />
-          {t.queue.playlist} {item.votes}
-        </button>
-      )
-    }
     return (
       <button
         onClick={() => onToggleVote(item)}

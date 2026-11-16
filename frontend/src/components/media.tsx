@@ -1,5 +1,6 @@
 import { t } from '../i18n/en'
 import type { VolumeState } from '../lib/prefs'
+import { stepVolume } from '../lib/volume'
 import type { Song } from '../types/ws'
 import { MuteIcon, SpeakerIcon } from './icons'
 
@@ -18,7 +19,10 @@ export function KindBadge({ song }: { song: Song }) {
   )
 }
 
-/** This device's volume (local only, never sent to the server). `large` is the hero's big control. */
+/**
+ * This device's volume (local only, never sent to the server). `large` is the hero's big control:
+ * mute, − / + buttons (5 steps), a wide slider and the level number.
+ */
 export function VolumeControl({
   volume,
   onChange,
@@ -32,8 +36,9 @@ export function VolumeControl({
 }) {
   const muted = volume.muted || volume.level === 0
   const shown = volume.muted ? 0 : volume.level
+  const stepBtn = 'flex h-12 w-11 shrink-0 items-center justify-center rounded-2xl bg-surface-2 text-2xl font-bold leading-none text-ink transition hover:bg-white/15 active:scale-95 disabled:opacity-40'
   return (
-    <div className={`flex items-center gap-3 ${className}`} data-testid="volume-control">
+    <div className={`flex items-center ${large ? 'gap-2' : 'gap-3'} ${className}`} data-testid="volume-control">
       <button
         onClick={() => onChange({ ...volume, muted: !volume.muted, level: volume.level || 50 })}
         aria-label={muted ? t.media.unmute : t.media.mute}
@@ -45,6 +50,11 @@ export function VolumeControl({
       >
         {muted ? <MuteIcon className={large ? 'h-6 w-6' : 'h-5 w-5'} /> : <SpeakerIcon className={large ? 'h-6 w-6' : 'h-5 w-5'} />}
       </button>
+      {large && (
+        <button onClick={() => onChange(stepVolume(volume, -1))} disabled={shown <= 0} aria-label={t.media.down} title={t.media.down} className={stepBtn} data-testid="volume-down">
+          −
+        </button>
+      )}
       <input
         type="range"
         min={0}
@@ -52,12 +62,17 @@ export function VolumeControl({
         value={shown}
         onChange={(e) => onChange({ level: Number(e.target.value), muted: false })}
         aria-label={t.media.volume}
-        className={`range-lg w-full min-w-24 cursor-pointer ${large ? 'h-2.5' : ''}`}
+        className={`w-full min-w-24 cursor-pointer ${large ? 'range-xl' : 'range-lg'}`}
         style={{ '--fill': `${shown}%` } as React.CSSProperties}
         data-testid="volume-slider"
       />
       {large && (
-        <span className="w-9 shrink-0 text-right text-sm font-semibold tabular-nums text-muted" data-testid="volume-value">
+        <button onClick={() => onChange(stepVolume(volume, 1))} disabled={shown >= 100} aria-label={t.media.up} title={t.media.up} className={stepBtn} data-testid="volume-up">
+          +
+        </button>
+      )}
+      {large && (
+        <span className="w-12 shrink-0 text-right text-xl font-black tabular-nums text-ink" data-testid="volume-value">
           {shown}
         </span>
       )}

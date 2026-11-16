@@ -90,11 +90,10 @@ export const en = {
 
   queue: {
     playlist: 'Playlist',
-    importLocked: 'You imported this song. Only others can vote it up.',
     requestedBy: 'Requested by',
     autoplayNote: 'Autoplay picks are dimmed until someone votes for them.',
     counts: (requests: number, autoplay: number) => `${requests} requested · ${autoplay} autoplay`,
-    importNote: 'Imported songs start with 0 votes, and you can’t vote for them. Guests’ requests come first until someone votes an import up.',
+    importNote: 'Imported songs start with 0 votes, so requests come first until someone (you too) votes an import up.',
   },
 
   admin: {
@@ -131,6 +130,8 @@ export const en = {
     mute: 'Mute this device',
     unmute: 'Unmute this device',
     volume: 'Volume on this device',
+    down: 'Volume down',
+    up: 'Volume up',
   },
 
   listen: {
@@ -240,7 +241,6 @@ export const en = {
     not_host: 'Only the host can do that.',
     not_allowed: 'Only the host can do that.',
     videos_disabled: 'The host turned off music videos. Pick the song version.',
-    cannot_vote_import: "You imported this song, so you can't vote for it.",
     invalid_playlist: 'That doesn’t look like a YouTube Music playlist or song link.',
     import_failed: 'Couldn’t import that playlist.',
     queue_locked: 'The host locked the queue.',

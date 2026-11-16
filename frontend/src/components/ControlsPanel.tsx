@@ -34,7 +34,12 @@ export interface HostControlProps {
  * Host & moderator controls, inline under Now Playing (left column). Compact grid so it fits under
  * the player in the host's half-width window. Host buttons use `ctl-*` test ids, moderators `mod-*`.
  */
-export function ControlsPanel({ host, title, ...c }: CommonControlProps & { host?: HostControlProps; title?: string }) {
+export function ControlsPanel({
+  host,
+  title,
+  showTitle = true,
+  ...c
+}: CommonControlProps & { host?: HostControlProps; title?: string; /** false: heading only for screen readers (saves height) */ showTitle?: boolean }) {
   const id = (name: string) => `${host ? 'ctl' : 'mod'}-${name}`
   const [playlistUrl, setPlaylistUrl] = useState('')
   const importPlaylist = (e: FormEvent) => {
@@ -45,7 +50,7 @@ export function ControlsPanel({ host, title, ...c }: CommonControlProps & { host
 
   return (
     <section className="glass flex flex-col gap-3 rounded-3xl p-4" data-testid="controls-panel" data-role={host ? 'host' : 'moderator'}>
-      <h2 className="flex items-center gap-2 px-1 text-xs font-bold uppercase tracking-[0.25em] text-muted">
+      <h2 className={showTitle ? 'flex items-center gap-2 px-1 text-xs font-bold uppercase tracking-[0.25em] text-muted' : 'sr-only'}>
         <SlidersIcon className="h-4 w-4 text-accent-2" />
         {title ?? (host ? t.admin.title : t.admin.modTitle)}
       </h2>

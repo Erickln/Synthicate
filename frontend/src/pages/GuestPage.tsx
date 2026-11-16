@@ -167,7 +167,7 @@ function GuestRoom({
               />
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              {listening && <VolumeControl volume={volume} onChange={setVolume} large className="min-w-52 flex-1" />}
+              {listening && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
               <button
                 onClick={toggleListening}
                 className={`min-h-12 rounded-2xl px-5 text-sm font-semibold transition ${listening ? 'bg-surface-2 text-muted hover:bg-white/12 hover:text-ink' : 'bg-accent-grad text-white shadow-lg shadow-accent/25 hover:brightness-110'}`}
