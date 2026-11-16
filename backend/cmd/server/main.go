@@ -79,6 +79,7 @@ func run() error {
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	logger.Info("autoplay", "source", cfg.AutoplaySource, "cohostName", cfg.CohostNickname != "")
+	sessions := hub.NewSessions(wsHub, rooms)
 	var static http.Handler
 	if cfg.StaticDir != "" {
 		if static, err = api.StaticHandler(cfg.StaticDir); err != nil {
@@ -93,7 +94,8 @@ func run() error {
 		Rooms:         rooms,
 		WS:            wsHub.Handler(),
 		Static:        static,
-		Sessions:      hub.NewSessions(wsHub, rooms),
+		Sessions:      sessions,
+		Presence:      sessions,
 		Lyrics:        searchClient,
 		Catalog:       searchClient,
 		PublicURL:     cfg.PublicURL,

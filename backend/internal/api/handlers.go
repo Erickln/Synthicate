@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Erickln/Synthicate/backend/internal/hub"
 	"github.com/Erickln/Synthicate/backend/internal/room"
 	"github.com/Erickln/Synthicate/backend/internal/search"
 )
@@ -170,4 +171,27 @@ func (s *server) lyrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "private, max-age=600")
 	_, _ = w.Write(body)
+}
+
+// presenceBody is GET /api/presence: what plays now, plus the public link for the Join button.
+type presenceBody struct {
+	hub.Presence
+	PublicURL string `json:"publicUrl,omitempty"`
+}
+
+// presence feeds the host's Discord status (cmd/presence). This PC only: requests that came
+// through the tunnel (proxy headers) are refused.
+func (s *server) presence(w http.ResponseWriter, r *http.Request) {
+	if viaProxy(r) {
+		writeError(w, http.StatusForbidden, "forbidden", "only available on the host PC")
+		return
+	}
+	p, err := s.Presence.Presence(r.Context())
+	if err != nil {
+		s.Logger.Error("presence failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not read the party")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, presenceBody{Presence: p, PublicURL: s.PublicURL})
 }

@@ -77,6 +77,22 @@ By default autoplay plays YouTube Music's radio for the current song, so one gue
 
 The script saves your browser's YouTube Music request headers to `search-service/.auth/browser.json`. They work like a login cookie, so the file is gitignored and only read on your PC. **Paste them only into that terminal, never into a chat.** Copy the login from an **Incognito window and close it afterwards** (the script explains how): a normal Chrome window replaces its login cookies within minutes, which breaks the copied login. If it still expires, `./scripts/party.sh` and the host page tell you; run the script again. Autoplay only plays music your account knows (likes, history, familiar artists from your mixes), prefers songs over music videos, and keeps using your last known music if the login stops working.
 
+## Discord status
+While a party runs, your Discord profile can show **"Listening to Synthicate"** with the song, its artist and cover, the elapsed/remaining time bar, and a **Join the party** button for your friends (Discord shows the button to others, not on your own profile). When the music is paused it says "Paused"; between songs, "Waiting for the next song".
+
+One-time setup (about 2 minutes):
+1. Go to **https://discord.com/developers/applications** and sign in with your Discord account.
+2. Click **New Application**, name it **Synthicate** (that's the name people see), accept the terms, click **Create**.
+3. Optional: on **General Information**, set the **App Icon** to `frontend/public/presence-logo.png`, then **Save Changes**.
+4. Copy the **Application ID** (General Information page, "Copy" button). It's a public number, not a secret.
+5. Add this line to `party.local.env` (in the project folder; create the file from `party.env.example` if it doesn't exist):
+   ```bash
+   DISCORD_CLIENT_ID=paste-the-application-id-here
+   ```
+6. Make sure the **Discord desktop app** is open on this PC (the browser version can't show a status), then start the party: `./scripts/party.sh`. It says **"Discord status: on"**.
+
+It works when the party runs in **WSL** (Discord on Windows), and on plain **Windows** (Git Bash), **Linux** and **macOS**: `party.sh` detects which one and starts the right helper. The status disappears when the party stops. If it doesn't show up, look at `.party/presence.log`.
+
 ## Secret co-host name
 Put a secret nickname in `party.local.env` (gitignored; copy `party.env.example`):
 

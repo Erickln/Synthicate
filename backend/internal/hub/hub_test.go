@@ -1749,3 +1749,19 @@ func TestStuckAutoplayHoldIsReleasedWhenNothingPlays(t *testing.T) {
 		t.Fatalf("now playing = %+v", np.Item)
 	}
 }
+
+func TestSessionsPresence(t *testing.T) {
+	e := newEnv(t)
+	sessions := NewSessions(e.hub, &memSessions{memStore: e.store})
+	ctx := context.Background()
+	if p, err := sessions.Presence(ctx); err != nil || p.State != "idle" {
+		t.Fatalf("nothing playing: %+v %v", p, err)
+	}
+	h, _ := startPlaying(t, e)
+	p, err := sessions.Presence(ctx)
+	if err != nil || p.State != "playing" || p.Title != "Song s1" || p.DurationSeconds != 180 || p.VideoID != song("s1").VideoID {
+		t.Fatalf("playing: %+v %v", p, err)
+	}
+	h.send(TypeHostPause, struct{}{}, "")
+	eventually(t, "paused", func() bool { p, _ := sessions.Presence(ctx); return p.State == "paused" })
+}

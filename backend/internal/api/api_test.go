@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Erickln/Synthicate/backend/internal/hub"
 	"github.com/Erickln/Synthicate/backend/internal/room"
 	"github.com/Erickln/Synthicate/backend/internal/search"
 )
@@ -280,5 +281,29 @@ func TestLyrics(t *testing.T) {
 	ly.err = search.ErrNoLyrics
 	if rec, body := do(t, h, "GET", "/api/lyrics?videoId=ccccccccccc"); rec.Code != 404 || errCode(body) != "no_lyrics" {
 		t.Fatalf("none: %d %v", rec.Code, body)
+	}
+}
+
+type fakePresence struct{ p hub.Presence }
+
+func (f fakePresence) Presence(context.Context) (hub.Presence, error) { return f.p, nil }
+
+func TestPresenceIsLocalOnly(t *testing.T) {
+	h := NewRouter(Deps{
+		Rooms: &fakeRooms{rooms: map[string]*room.Room{}}, Search: &fakeSearch{}, PingMongo: func(context.Context) error { return nil },
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Presence:  fakePresence{hub.Presence{State: "playing", Title: "Song", PositionMs: 1000}},
+		PublicURL: "https://abc.trycloudflare.com",
+	})
+	rec, body := do(t, h, "GET", "/api/presence")
+	if rec.Code != 200 || body["state"] != "playing" || body["title"] != "Song" || body["publicUrl"] != "https://abc.trycloudflare.com" {
+		t.Fatalf("local: %d %v", rec.Code, body)
+	}
+	req := httptest.NewRequest("GET", "/api/presence", nil)
+	req.Header.Set("CF-Connecting-IP", "1.2.3.4") // came through the tunnel
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req)
+	if rec2.Code != 403 {
+		t.Fatalf("via tunnel: %d", rec2.Code)
 	}
 }

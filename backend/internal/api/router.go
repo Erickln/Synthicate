@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Erickln/Synthicate/backend/internal/hub"
 	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
@@ -37,6 +38,11 @@ type Lyricist interface {
 	Lyrics(ctx context.Context, videoID, title, artist string, durationSeconds int) (json.RawMessage, error)
 }
 
+// PresenceSource reports what the party plays (hub.Sessions), for the host's Discord status.
+type PresenceSource interface {
+	Presence(ctx context.Context) (hub.Presence, error)
+}
+
 type Catalog interface {
 	Lookup(videoID string) (room.Song, bool)
 }
@@ -44,8 +50,9 @@ type Catalog interface {
 type Deps struct {
 	Rooms     RoomStore
 	Search    Searcher
-	Lyrics    Lyricist // optional: GET /api/lyrics
-	Catalog   Catalog  // optional: song metadata for lyrics lookups
+	Lyrics    Lyricist       // optional: GET /api/lyrics
+	Catalog   Catalog        // optional: song metadata for lyrics lookups
+	Presence  PresenceSource // optional: GET /api/presence (this PC only)
 	PingMongo func(ctx context.Context) error
 	Logger    *slog.Logger
 	WS        http.Handler // GET /ws (WebSocket hub); optional
@@ -113,6 +120,9 @@ func NewRouter(d Deps) http.Handler {
 			r.Post("/session/host", s.claimHost)
 		}
 		r.With(d.SearchLimiter.Middleware).Get("/search", s.search)
+		if d.Presence != nil {
+			r.Get("/presence", s.presence)
+		}
 		if d.Lyrics != nil {
 			r.With(d.LyricsLimiter.Middleware).Get("/lyrics", s.lyrics)
 		}

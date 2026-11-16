@@ -236,6 +236,7 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 | `POST /api/rooms` | `201 {code, hostToken, expiresAt}` | `429 rate_limited` (3 burst, then 1 per 10 s per IP; `Retry-After` header), `500 internal_error` |
 | `GET /api/rooms/{code}` | `200 {code, locked, createdAt, expiresAt}` (code is case-insensitive) | `400 invalid_room_code`, `404 room_not_found` (also when past `expiresAt`) |
 | `GET /api/lyrics?videoId=&title=&artist=&duration=` | `200` the search service's lyrics JSON (Phase 13). Title/artist/length come from the server's catalog when it knows the song, else the (clipped) query | `400 invalid_video_id`, `404 no_lyrics`, `429 rate_limited` (6 burst, then 1 per 2 s per IP) |
+| `GET /api/presence` | `200 {state: "playing"\|"paused"\|"idle", title, artist, art, kind, videoId, positionMs, durationSeconds, publicUrl}` for the Discord status (Phase 14). Live timeline from the room actor (`Sessions.Presence`, `cmdPresence`); an unloaded room reports "paused" | `403 forbidden` through the tunnel (this PC only) |
 | `GET /api/search?q=` | `200 Song[]` (cached 2 min by lowercased query) | `400 empty_query` / `query_too_long`, `429 rate_limited` (10 burst, then 2/s per IP), `502 search_unavailable`, `504 search_timeout` |
 
 - **Host token:** 32 random bytes, base64url. Only its SHA-256 hex is stored (`hostTokenHash`). Compare with `room.VerifyToken`, which runs in constant time.
@@ -351,6 +352,17 @@ Errors use the same shape as the search service: `{"error":{"code","message"}}`.
 - **Not automatable:** ad-free playback (needs the owner's Premium session) and how the stream looks on Discord. Those stay manual.
 - **Dev proxy:** Vite keeps the Host header, so the backend's same-host Origin check passes without `ALLOWED_ORIGINS`.
 
+## Discord Rich Presence (Phase 14)
+- **Owner setup:** a Discord application ("Synthicate") and its Application ID in `party.local.env` as `DISCORD_CLIENT_ID` (public ID, not a secret). Without it, `party.sh` says "Discord status: off".
+- **`backend/cmd/presence`** (no new deps; `internal/presence`): talks to the **local Discord desktop app** over its IPC: frames `[op uint32 LE][len uint32 LE][json]`, handshake `{v:1, client_id}` → `READY`, then `SET_ACTIVITY {pid, activity}` (no activity = clear). Windows: named pipe `\\.\pipe\discord-ipc-0..9` (`dial_windows.go`, `os.OpenFile`); Unix: `discord-ipc-N` under `$XDG_RUNTIME_DIR`/`$TMPDIR`/`/tmp` incl. Flatpak/Snap paths. Replies are awaited with a timeout (Windows pipes have no deadlines); PING is answered; if Discord rejects `activity.type` (Listening = 2) it retries without it. Reconnects every 15 s; clears the status on exit.
+  - Modes: `direct` (polls `GET /api/presence` every 3 s), `feed` (polls and prints JSON lines on change + every 30 s), `discord` (reads those lines on stdin; EOF ends it and clears the status).
+  - `ActivityFor(snapshot)` (pure, tested): playing → details = title, state = "by Artist", time bar (start = now − position, end = start + duration), large image = album art (https only), large text "Title — Artist", small image = `<publicUrl>/presence-logo.png` (served from `frontend/public`, fetched by Discord via the tunnel), button **Join the party** (https public link only); paused → "Paused · by Artist", no bar; idle → "Waiting for the next song" / "Synthicate party" + badge + Join; offline (party unreachable ~10 s) → cleared. Text is clamped to Discord's 2–128 chars. Only real changes (or a seek, 3 s buckets) are re-sent.
+- **`party.sh`** detects the platform (`OS_KIND`: `wsl` via `/proc/sys/kernel/osrelease`, `macos`, `windows` = Git Bash/MSYS via `uname -s`, else `linux`) and builds/starts the helper only when `DISCORD_CLIENT_ID` is set:
+  - **WSL** (Discord on Windows): builds `bin/presence` and `bin/presence.exe` (`GOOS=windows`), checks the pipe via `powershell.exe Test-Path` (warns "start Discord"), then `bin/presence -mode feed > .party/presence.fifo` and `bin/presence.exe -mode discord < .party/presence.fifo` (the Windows side never needs to reach WSL over the network).
+  - **Linux / macOS**: `bin/presence -mode direct`; **Windows**: `bin/presence.exe -mode direct`.
+  - PIDs in `.party/presence.pids`; stopped first on Ctrl-C (feeder first, so the Windows side reads EOF and clears the status), and cleaned up as leftovers on the next start. Log: `.party/presence.log`.
+  - Verified on WSL against the real Discord (with a fake ID it answers "Invalid Client ID": the pipe path works; Ctrl-C leaves no helper on either side).
+
 ## Commands
 Each service's commands are filled in as that phase lands.
 
@@ -378,12 +390,15 @@ Each service's commands are filled in as that phase lands.
 | 7 | **Host queue control**: drag-to-pin, host search and add, song-limit control, host badges | ✅ |
 | 8 | **Single room + listen-along**: no codes, auto-start, guests play on their own device in sync, local volume, YouTube Music catalog, 10-song autoplay buffer, QR toggle | ✅ |
 | 9 | **Roles + host tools**: moderators, people list, Restart, Clear queue, Accept-videos toggle, playlist import, Copy public link | ✅ |
+| 14 | **Discord Rich Presence**: "Listening to Synthicate" with title, artist, cover, time bar, Join button; works from WSL (Discord on Windows), Windows, Linux, macOS | ✅ |
 | 13 | **Play now, lyrics, host search**: Play now on any queued song, lyrics panel (YouTube Music + LRCLIB, all / current line, resizable), guest-style host search+import box, title|meta hero row, always listen, expired-login detection | ✅ |
 | 12 | **Synthicate**: rename, ultra-wide host, resizable split, song/artist links, tag tooltips, host Like, party link + GitHub in the top row, secret animations, first-song tutorial | ✅ |
 | 11 | **Mix import + personal autoplay + co-host**: song links import that song's mix; autoplay from the connected YouTube Music account; secret co-host nickname | ✅ |
 | 10 | **Vote-first queue + redesign**: votes → tier → fairness → time; imports at 0 votes; PC-first dark glass UI (now a two-column split: Now Playing + controls | queue + collapsible people) | ✅ |
 
-**Status:** Phases 0–13 done (Phase 13 = Play now, lyrics panel, host search box, hero row, always-listen, expired-login detection).
+**Status:** Phases 0–14 done (Phase 14 = Discord Rich Presence via `cmd/presence`).
+
+Before: Phases 0–13 done (Phase 13 = Play now, lyrics panel, host search box, hero row, always-listen, expired-login detection).
 
 Before: Phases 0–12 done (Phase 12 = the Synthicate rename, ultra-wide host layout, resizable split, song/artist links, tooltips, host Like, top-row party link + GitHub button, secret animations, first-song tutorial). Earlier: Phase 11 = song-link mix import, account-personalized autoplay via `connect-ytmusic.sh`, secret co-host nickname.
 

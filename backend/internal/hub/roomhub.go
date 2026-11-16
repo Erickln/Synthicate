@@ -183,6 +183,8 @@ func (rh *RoomHub) handle(cmd any) bool {
 		rh.handleImport(c)
 	case cmdLike:
 		rh.handleLike(c)
+	case cmdPresence:
+		c.reply <- presenceOf(rh.room, rh.h.opts.Now())
 	case cmdRotateToken:
 		rh.room.HostTokenHash = c.hash
 		rh.persistNow()

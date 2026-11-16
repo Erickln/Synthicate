@@ -14,6 +14,8 @@
 # Rooms are kept in the Docker volume "synthicate-mongo".
 # Ports (override with env): PARTY_PORT=8090 PARTY_MONGO_PORT=27018 PARTY_SEARCH_PORT=8002
 # WSL: PARTY_WSL_IP=1 serves the Host page on this VM's address instead of localhost.
+# Discord status: set DISCORD_CLIENT_ID in party.local.env (see the README); it works from WSL
+# (Discord on Windows), Windows (Git Bash), Linux and macOS.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +59,14 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null || [[ -n "${WSL_DIS
   WSL_NET="$(wslinfo --networking-mode 2>/dev/null | tr -d '\r' || true)"
   WSL_NET="${WSL_NET:-nat}"
 fi
+# Where Discord (for the Discord status) and the browser run: wsl (Windows apps), linux, macos,
+# or windows (Git Bash / MSYS).
+OS_KIND=linux
+case "$(uname -s 2>/dev/null)" in
+  Darwin) OS_KIND=macos ;;
+  MINGW* | MSYS* | CYGWIN*) OS_KIND=windows ;;
+esac
+[[ $IS_WSL == 1 ]] && OS_KIND=wsl
 proc_cmd() { ps -p "$1" -o command= 2>/dev/null || true; } # portable (Linux, macOS)
 # PIDs listening on a TCP port (empty if unknown, e.g. ports published by Docker).
 port_pids() {
@@ -140,6 +150,65 @@ start_tunnel() {
   echo "$PORT" >"$TUNNEL_PORT_FILE"
 }
 
+# ---- Discord status (Rich Presence) ---------------------------------------------------------
+# Needs DISCORD_CLIENT_ID (the Discord application's ID) in party.local.env or the environment.
+DISCORD_CLIENT_ID="${DISCORD_CLIENT_ID:-$(grep -E '^DISCORD_CLIENT_ID=' "$ROOT/party.local.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r" ' || true)}"
+PRESENCE_PIDS_FILE="$RUN_DIR/presence.pids"
+# Stops the helper(s). The feeder goes first, so on WSL the Windows side reads EOF and clears the
+# Discord status itself before exiting.
+stop_presence() {
+  local pid
+  for pid in $(cat "$PRESENCE_PIDS_FILE" 2>/dev/null || true); do
+    [[ "$(proc_cmd "$pid")" == *presence* ]] || continue
+    for _ in $(seq 1 12); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done # let it clear the status
+    kill_wait "$pid"
+  done
+  rm -f "$PRESENCE_PIDS_FILE" "$RUN_DIR/presence.fifo"
+}
+build_presence() {
+  [[ -n "$DISCORD_CLIENT_ID" ]] || return 0
+  case "$OS_KIND" in
+    wsl)
+      (cd "$ROOT/backend" && go build -o bin/presence ./cmd/presence && GOOS=windows GOARCH=amd64 go build -o bin/presence.exe ./cmd/presence) || die "Discord status helper build failed"
+      ;;
+    windows) (cd "$ROOT/backend" && go build -o bin/presence.exe ./cmd/presence) || die "Discord status helper build failed" ;;
+    *) (cd "$ROOT/backend" && go build -o bin/presence ./cmd/presence) || die "Discord status helper build failed" ;;
+  esac
+}
+start_presence() {
+  if [[ -z "$DISCORD_CLIENT_ID" ]]; then
+    log "${c_dim}Discord status: off (add DISCORD_CLIENT_ID to party.local.env, see the README)${c_off}"
+    return
+  fi
+  local url="http://127.0.0.1:$PORT" bin="$ROOT/backend/bin" feed_pid app_pid
+  : >"$RUN_DIR/presence.log"
+  case "$OS_KIND" in
+    wsl)
+      # Discord runs on Windows: a Windows build talks to its pipe, fed by a Linux poller through a
+      # FIFO (no network needed between Windows and WSL).
+      if ! timeout 15 powershell.exe -NoProfile -NonInteractive -Command 'if (Test-Path "\\.\pipe\discord-ipc-0") { "yes" }' 2>/dev/null | grep -q yes; then
+        warn "Discord isn't running on Windows: start it and your status shows up within 15 s."
+      fi
+      rm -f "$RUN_DIR/presence.fifo"
+      mkfifo "$RUN_DIR/presence.fifo"
+      "$bin/presence.exe" -mode discord -client-id "$DISCORD_CLIENT_ID" <"$RUN_DIR/presence.fifo" >>"$RUN_DIR/presence.log" 2>&1 &
+      app_pid=$!
+      "$bin/presence" -mode feed -url "$url" >"$RUN_DIR/presence.fifo" 2>>"$RUN_DIR/presence.log" &
+      feed_pid=$!
+      echo "$feed_pid $app_pid" >"$PRESENCE_PIDS_FILE"
+      ;;
+    windows)
+      "$bin/presence.exe" -mode direct -url "$url" -client-id "$DISCORD_CLIENT_ID" >>"$RUN_DIR/presence.log" 2>&1 &
+      echo $! >"$PRESENCE_PIDS_FILE"
+      ;;
+    *)
+      "$bin/presence" -mode direct -url "$url" -client-id "$DISCORD_CLIENT_ID" >>"$RUN_DIR/presence.log" 2>&1 &
+      echo $! >"$PRESENCE_PIDS_FILE"
+      ;;
+  esac
+  log "Discord status: on ($OS_KIND; log: $RUN_DIR/presence.log)"
+}
+
 if [[ $STOP_TUNNEL == 1 ]]; then
   if tunnel_alive; then stop_tunnel; log "public link closed"; else stop_tunnel; log "no kept public link"; fi
   exit 0
@@ -174,6 +243,7 @@ for pid in $(cat "$RUN_DIR/backend.pid" 2>/dev/null || true) $(port_pids "$PORT"
   fi
 done
 rm -f "$RUN_DIR/backend.pid"
+if [[ -s "$PRESENCE_PIDS_FILE" ]]; then stop_presence; leftovers=1; fi
 for ctr in "$SEARCH_CTR" "$MONGO_CTR" ${LEGACY_CTRS[@]+"${LEGACY_CTRS[@]}"}; do
   if [[ -n "$(docker ps -aq --filter "name=^/${ctr}$" 2>/dev/null)" ]]; then
     docker rm -f "$ctr" >/dev/null 2>&1 || true
@@ -198,6 +268,7 @@ cleanup() {
   trap '' INT TERM HUP # a second Ctrl-C can't cut the (few seconds) cleanup short and leave leftovers
   echo
   log "stopping the party…"
+  stop_presence # clears the Discord status
   [[ -n "$BACKEND_PID" ]] && kill_wait "$BACKEND_PID"
   rm -f "$RUN_DIR/backend.pid"
   docker stop -t 2 "$SEARCH_CTR" "$MONGO_CTR" >/dev/null 2>&1 || true
@@ -220,6 +291,7 @@ log "building the app…"
 [[ -d "$ROOT/frontend/node_modules" ]] || (cd "$ROOT/frontend" && npm ci --no-fund --no-audit --loglevel=error)
 (cd "$ROOT/frontend" && npm run build --silent >"$RUN_DIR/frontend-build.log" 2>&1) || { tail -20 "$RUN_DIR/frontend-build.log"; die "frontend build failed"; }
 (cd "$ROOT/backend" && go build -o bin/server ./cmd/server) || die "backend build failed"
+build_presence
 docker build -q -t synthicate-search "$ROOT/search-service" >/dev/null || die "search-service image build failed"
 
 # ---- 3. Services (bound to 127.0.0.1 only) ---------------------------------------------------
@@ -355,6 +427,8 @@ if [[ -n "$PUBLIC_URL" ]]; then
   done
   public_ok || warn "the tunnel URL isn't reachable yet; it usually comes up within a minute."
 fi
+
+start_presence
 
 # ---- 6. Ready --------------------------------------------------------------------------------
 HOST_URL="$HOST_BASE/host"
