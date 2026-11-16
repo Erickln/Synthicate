@@ -818,3 +818,31 @@ func TestValidateArtistID(t *testing.T) {
 	s.ArtistID = "bad id/../x"
 	wantCode(t, ValidateSong(s), CodeInvalidSong)
 }
+
+func TestPlayNow(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("now"), t0, ids)
+	r.Advance(false) // "now" is playing
+	mustAdd(t, r, guest("b"), song("b1"), t0, ids)
+	r.AddAutoplay([]Song{song("r1"), song("r2")}, t0, ids, 5)
+	if err := r.MoveItem(r.Queue[2].ID, 0); err != nil { // pin r2 to the top
+		t.Fatal(err)
+	}
+	target := r.Queue[2].ID // r1, an autoplay song at the bottom
+	prev, err := r.PlayNow(target)
+	if err != nil || prev == nil || prev.Song.Title != "Song now" {
+		t.Fatalf("prev=%v err=%v", prev, err)
+	}
+	if r.NowPlaying == nil || r.NowPlaying.ID != target {
+		t.Fatalf("now playing = %+v", r.NowPlaying)
+	}
+	if got := titles(r); !eq(got, []string{"Song r2", "Song b1"}) {
+		t.Fatalf("queue after play now = %v (pin kept first)", got)
+	}
+	if r.LastPlayedVideoID != song("now").VideoID {
+		t.Fatal("the interrupted song counts as played")
+	}
+	_, err = r.PlayNow("missing")
+	wantCode(t, err, CodeItemNotFound)
+}

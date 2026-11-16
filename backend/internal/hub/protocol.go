@@ -35,11 +35,13 @@ const (
 	TypeHostVideos     = "host_set_accept_videos"
 	TypeHostImport     = "host_import_playlist"
 	TypeHostLike       = "host_like_song" // like/unlike on the host's connected YouTube Music account
+	TypeHostPlayNow    = "host_play_now"  // start a queued song right away
 )
 
 // Who may send each privileged message. Moderators get everything except these host-only ones.
 var hostOnlyTypes = map[string]bool{
 	TypeHostCloseRoom: true, TypeHostSetMod: true, TypeHostClearQueue: true, TypeHostVideos: true, TypeHostImport: true,
+	TypeHostPlayNow: true,
 }
 
 // Sent by the host's player itself (it is the party's master timeline): only the /host
@@ -207,6 +209,8 @@ type LikeStatusPayload struct {
 	VideoID   string `json:"videoId"`
 	Liked     bool   `json:"liked"`
 	Available bool   `json:"available"`
+	// Expired: an account is connected but YouTube rejected its login (reconnect it).
+	Expired bool `json:"expired,omitempty"`
 }
 
 type ImportDonePayload struct {

@@ -240,3 +240,45 @@ func TestUnknownRouteIsJSON(t *testing.T) {
 		t.Errorf("got %d %v", rec.Code, body)
 	}
 }
+
+type fakeLyrics struct {
+	got []string
+	err error
+}
+
+func (f *fakeLyrics) Lyrics(_ context.Context, vid, title, artist string, dur int) (json.RawMessage, error) {
+	f.got = append(f.got, strings.Join([]string{vid, title, artist, time.Duration(dur * int(time.Second)).String()}, "|"))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return json.RawMessage(`{"source":"lrclib","synced":true,"lines":[{"startMs":1000,"text":"hi"}]}`), nil
+}
+
+type fakeCatalog map[string]room.Song
+
+func (c fakeCatalog) Lookup(v string) (room.Song, bool) { s, ok := c[v]; return s, ok }
+
+func TestLyrics(t *testing.T) {
+	ly := &fakeLyrics{}
+	cat := fakeCatalog{"aaaaaaaaaaa": {VideoID: "aaaaaaaaaaa", Title: "Real Title", Artist: "Real Artist", DurationSeconds: 200}}
+	h := NewRouter(Deps{
+		Rooms: &fakeRooms{rooms: map[string]*room.Room{}}, Search: &fakeSearch{}, PingMongo: func(context.Context) error { return nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Lyrics: ly, Catalog: cat,
+	})
+	// Catalog metadata wins over the query; unknown songs use the (clipped) query.
+	rec, body := do(t, h, "GET", "/api/lyrics?videoId=aaaaaaaaaaa&title=evil&artist=x&duration=1")
+	if rec.Code != 200 || body["source"] != "lrclib" || ly.got[0] != "aaaaaaaaaaa|Real Title|Real Artist|3m20s" {
+		t.Fatalf("catalog song: %d %v %v", rec.Code, body, ly.got)
+	}
+	do(t, h, "GET", "/api/lyrics?videoId=bbbbbbbbbbb&title=Other&artist=Someone&duration=99999")
+	if ly.got[1] != "bbbbbbbbbbb|Other|Someone|2h0m0s" {
+		t.Fatalf("query song: %v", ly.got)
+	}
+	if rec, body := do(t, h, "GET", "/api/lyrics?videoId=bad"); rec.Code != 400 || errCode(body) != "invalid_video_id" {
+		t.Fatalf("bad id: %d %v", rec.Code, body)
+	}
+	ly.err = search.ErrNoLyrics
+	if rec, body := do(t, h, "GET", "/api/lyrics?videoId=ccccccccccc"); rec.Code != 404 || errCode(body) != "no_lyrics" {
+		t.Fatalf("none: %d %v", rec.Code, body)
+	}
+}

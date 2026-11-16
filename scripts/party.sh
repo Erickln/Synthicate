@@ -231,7 +231,18 @@ if [[ -f "$ROOT/search-service/.auth/browser.json" ]]; then
 fi
 docker run -d --rm --name "$SEARCH_CTR" -p "127.0.0.1:$SEARCH_PORT:8000" ${SEARCH_ARGS[@]+"${SEARCH_ARGS[@]}"} synthicate-search >/dev/null
 if [[ ${#SEARCH_ARGS[@]} -gt 0 ]]; then
-  log "YouTube Music account connected: autoplay follows your taste"
+  # Does YouTube still accept the saved login? (it expires; then likes and personal autoplay stop)
+  account=""
+  for _ in $(seq 1 30); do
+    account="$(curl -sf -m 15 "http://127.0.0.1:$SEARCH_PORT/account" 2>/dev/null || true)"
+    [[ -n "$account" ]] && break
+    sleep 0.5
+  done
+  if [[ "$account" == *'"valid":false'* ]]; then
+    warn "your YouTube Music login expired: likes and personal autoplay are off. Run ./scripts/connect-ytmusic.sh, then start the party again."
+  else
+    log "YouTube Music account connected: autoplay follows your taste"
+  fi
 else
   log "no YouTube Music account connected (autoplay uses song radio; see ./scripts/connect-ytmusic.sh)"
 fi

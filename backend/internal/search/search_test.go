@@ -316,3 +316,31 @@ func TestLikeStatusAndRate(t *testing.T) {
 		t.Fatalf("not connected: %v", err)
 	}
 }
+
+func TestLyricsAndLoginExpired(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/lyrics" && r.URL.Query().Get("videoId") == "nonenonenon":
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/lyrics":
+			_, _ = w.Write([]byte(`{"source":"ytmusic","synced":false,"lines":[],"text":"la la"}`))
+		default:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"login_expired","message":"expired"}}`))
+		}
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	raw, err := c.Lyrics(context.Background(), "aaaaaaaaaaa", "T", "A", 200)
+	if err != nil || !strings.Contains(string(raw), "la la") || !strings.Contains(f.last.Load().(string), "duration=200") {
+		t.Fatalf("lyrics = %s %v", raw, err)
+	}
+	if _, err := c.Lyrics(context.Background(), "nonenonenon", "", "", 0); !errors.Is(err, ErrNoLyrics) {
+		t.Fatalf("no lyrics: %v", err)
+	}
+	if _, err := c.LikeStatus(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrLoginExpired) || ErrLoginExpired.ErrorCode() != "login_expired" {
+		t.Fatalf("expired login: %v", err)
+	}
+	if _, err := c.ForYou(context.Background(), 5); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("expired login (foryou): %v", err)
+	}
+}

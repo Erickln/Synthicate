@@ -1622,3 +1622,54 @@ func TestNoAccountStillWaitsForTheFirstSong(t *testing.T) {
 		t.Fatal("no seed: radio must wait for the first song")
 	}
 }
+
+func TestHostPlayNow(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.CohostNickname = "secret" })
+	h, _ := startPlaying(t, e)
+	g := e.join("guest", "")
+	mod := e.join("mod", "")
+	e.promote(h, mod)
+	for _, s := range []string{"x1", "x2", "x3"} {
+		g.send(TypeAddSong, AddSongPayload{Song: song(s)}, "")
+	}
+	q := h.expectQueue("3 queued", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 3 })
+	// Moderators and guests can't; the host can, for any song in the queue.
+	mod.send(TypeHostPlayNow, ItemPayload{ItemID: q.Queue[2].ID}, "")
+	mod.expectError(CodeNotAllowed)
+	g.send(TypeHostPlayNow, ItemPayload{ItemID: q.Queue[2].ID}, "")
+	g.expectError(CodeNotHost)
+	h.send(TypeHostPlayNow, ItemPayload{ItemID: q.Queue[2].ID}, "")
+	g.expectQueue("2 left", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	np := g.expectNowPlaying("played now", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.ID == q.Queue[2].ID })
+	if np.PositionMs != 0 || np.Paused {
+		t.Fatalf("starts from 0, playing: %+v", np)
+	}
+	// The co-host has host powers.
+	co := e.join("secret", "")
+	q = co.expectQueue("snapshot", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	co.send(TypeHostPlayNow, ItemPayload{ItemID: q.Queue[1].ID}, "")
+	g.expectNowPlaying("co-host play now", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.ID == q.Queue[1].ID })
+}
+
+func TestHostLikeLoginExpired(t *testing.T) {
+	acct := &expiredAccount{}
+	e := newEnv(t, func(o *Options) { o.Account = acct })
+	h, _ := startPlaying(t, e)
+	var ls LikeStatusPayload
+	h.expectPayload(TypeLikeStatus, &ls)
+	if ls.Available || !ls.Expired {
+		t.Fatalf("expired login on status: %+v", ls)
+	}
+	h.send(TypeHostLike, LikePayload{VideoID: song("s1").VideoID, Like: true}, "")
+	h.expectPayload(TypeLikeStatus, &ls)
+	if ls.Available || !ls.Expired {
+		t.Fatalf("expired login on like: %+v", ls)
+	}
+}
+
+type expiredAccount struct{}
+
+func (expiredAccount) LikeStatus(context.Context, string) (bool, error) {
+	return false, codeErr("login_expired")
+}
+func (expiredAccount) Rate(context.Context, string, bool) error { return codeErr("login_expired") }

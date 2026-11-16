@@ -100,7 +100,7 @@ try {
 
   const bob = await newPage(phone)
   check(await joinAs(bob, 'bob'), 'second phone joins from the base URL')
-  check((await ann.locator('[data-testid=listen-player]').count()) === 1 && (await ann.textContent('[data-testid=listen-toggle]')).includes('Do not listen'), 'listening on this device is ON by default (opt-out button)')
+  check((await ann.locator('[data-testid=listen-player]').count()) === 1 && (await ann.locator('[data-testid=listen-toggle]').count()) === 0, 'every guest listens on their own device (no opt-out button)')
 
   // 2. Search results are labeled; adding the first song starts the party's music
   await search(ann, 'daft punk get lucky')
@@ -197,12 +197,11 @@ try {
   const playerVolAfter = await waitFor(async () => { const v = await ann.evaluate(() => window.__synGuest?.volume()); return v === 25 ? v : null }, 8000)
   check(sliderAfter === '25' && playerVolAfter === 25, 'page refresh keeps the volume (slider and player)', `slider=${sliderAfter} player=${playerVolAfter}`)
 
-  // 8. Opt-out: "Do not listen on this device" removes the player (and is remembered)
-  await bob.click('[data-testid=listen-toggle]')
-  const optedOut = await waitFor(async () => (await bob.locator('[data-testid=listen-player]').count()) === 0, 3000)
+  // 8. A guest who had opted out before (old preference) still gets the player now
+  await bob.evaluate(() => localStorage.setItem('syn.listen', '0'))
   await bob.reload()
   await bob.waitForSelector('[data-testid=guest-page]')
-  check(optedOut && (await bob.locator('[data-testid=listen-player]').count()) === 0 && (await bob.textContent('[data-testid=listen-toggle]')).includes('Listen on this device'), 'opt-out removes the player and is remembered on this device')
+  check(await waitFor(async () => (await bob.locator('[data-testid=listen-player]').count()) === 1, 5000), 'an old "do not listen" choice no longer hides the player')
 
   // 8b. People list (everyone sees it) + a phone guest promoted to moderator
   await openPeople(bob)
@@ -284,11 +283,10 @@ try {
   check(await waitFor(async () => (await bob.locator('[data-testid=banner-locked]').count()) === 1), 'lock: guests see the locked banner')
   await host.click('[data-testid=ctl-lock]')
   await closeOverlays(host)
-  await host.click('[data-testid=ctl-add]')
-  await host.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'the weeknd blinding lights')
-  await waitFor(async () => (await host.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
-  await host.locator('[data-testid=add-song-drawer] [data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]').click()
-  await host.click('[data-testid=close-drawer]')
+  await host.fill('[data-testid=host-search]', 'the weeknd blinding lights')
+  await waitFor(async () => (await host.getAttribute('[data-testid=host-search-results] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  await host.locator('[data-testid=host-search-results] [data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]').click()
+  await host.click('[data-testid=host-search-clear]')
   check(await waitFor(async () => (await ann.locator('[data-testid=guest-queue-item][data-by-host=true] [data-testid=badge-host-pick]').count()) === 1), 'guests see the "Host pick" badge')
   const hostRows = host.locator('[data-testid=queue-item]')
   const lastTitle = await hostRows.nth(4).getAttribute('data-title')

@@ -20,7 +20,10 @@ from fastapi.responses import JSONResponse
 from ytmusicapi import YTMusic
 
 from app.config import Settings, get_settings
-from app.models import ErrorBody, HealthBody, LikeStatusBody, PlaylistBody, RateBody, Song
+from collections import OrderedDict
+
+from app.lyrics import fetch_lrclib, parse_lrc
+from app.models import AccountBody, ErrorBody, HealthBody, LikeStatusBody, LyricLineBody, LyricsBody, PlaylistBody, RateBody, Song
 from app.ytm import normalize
 
 logger = logging.getLogger("search-service")
@@ -139,6 +142,15 @@ YTMAuthDep = Annotated[YTMusic | None, Depends(get_ytm_auth)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
+LOGIN_EXPIRED = "The YouTube Music login expired. Run ./scripts/connect-ytmusic.sh again."
+
+
+def is_auth_error(exc: BaseException) -> bool:
+    """An expired/rejected login: YouTube answers 401/403, or serves the signed-out page layout."""
+    msg = str(exc)
+    return "HTTP 401" in msg or "HTTP 403" in msg or "singleColumnBrowseResultsRenderer" in msg
+
+
 async def call_upstream(fn: Callable[[], T], settings: Settings, what: str, timeout: float | None = None) -> T:
     """Run a blocking ytmusicapi call in a thread with a timeout; map failures to ApiError."""
     limit = timeout or settings.search_timeout_seconds
@@ -148,6 +160,9 @@ async def call_upstream(fn: Callable[[], T], settings: Settings, what: str, time
         logger.warning("%s timed out after %.1fs", what, limit)
         raise ApiError(504, "upstream_timeout", "YouTube Music did not respond in time") from None
     except Exception as exc:  # ytmusicapi raises assorted exception types
+        if is_auth_error(exc):
+            logger.warning("%s: the YouTube Music login was rejected (expired?)", what)
+            raise ApiError(409, "login_expired", LOGIN_EXPIRED) from exc
         logger.exception("%s failed", what)
         raise ApiError(502, "upstream_error", "YouTube Music request failed") from exc
 
@@ -386,6 +401,8 @@ async def for_you(
             pass
 
     if all(isinstance(m, BaseException) for m in mixes) and isinstance(liked_raw, BaseException):
+        if isinstance(liked_raw, ApiError) and liked_raw.code == "login_expired":
+            raise liked_raw
         raise ApiError(502, "upstream_error", "YouTube Music request failed")
 
     pool: list[Any] = []
@@ -435,3 +452,121 @@ async def rate(auth: YTMAuthDep, settings: SettingsDep, body: RateBody) -> LikeS
         raise ApiError(400, "invalid_rating", "rating must be LIKE or INDIFFERENT")
     await call_upstream(lambda: account.rate_song(vid, body.rating), settings, "rate song")
     return LikeStatusBody(liked=body.rating == "LIKE")
+
+
+# --- Account check -----------------------------------------------------------------------------
+
+ACCOUNT_TTL = 300.0
+_account_cache: dict[str, Any] = {"at": 0.0, "valid": None}
+
+
+@app.get("/account", response_model=AccountBody)
+async def account_status(auth: YTMAuthDep, settings: SettingsDep) -> AccountBody:
+    """Is a YouTube Music account connected, and does YouTube still accept its login? (cached 5 min)"""
+    if auth is None:
+        return AccountBody(connected=False, valid=False)
+    now = time.monotonic()
+    if _account_cache["valid"] is not None and now - _account_cache["at"] < ACCOUNT_TTL:
+        return AccountBody(connected=True, valid=_account_cache["valid"])
+    try:
+        await call_upstream(lambda: auth.get_account_info(), settings, "account info")
+        valid = True
+    except ApiError as err:
+        if err.code != "login_expired":
+            return AccountBody(connected=True, valid=True)  # YouTube hiccup: don't claim it expired
+        valid = False
+    _account_cache.update(at=now, valid=valid)
+    return AccountBody(connected=True, valid=valid)
+
+
+# --- Lyrics ------------------------------------------------------------------------------------
+
+LYRICS_TTL = 6 * 3600.0
+LYRICS_MISS_TTL = 1800.0
+LYRICS_MAX = 300
+_lyrics_cache: "OrderedDict[str, tuple[float, LyricsBody | None]]" = OrderedDict()
+
+
+def _lyrics_get(vid: str) -> tuple[bool, LyricsBody | None]:
+    hit = _lyrics_cache.get(vid)
+    if not hit:
+        return False, None
+    at, body = hit
+    if time.monotonic() - at > (LYRICS_TTL if body else LYRICS_MISS_TTL):
+        _lyrics_cache.pop(vid, None)
+        return False, None
+    _lyrics_cache.move_to_end(vid)
+    return True, body
+
+
+def _lyrics_put(vid: str, body: LyricsBody | None) -> None:
+    _lyrics_cache[vid] = (time.monotonic(), body)
+    _lyrics_cache.move_to_end(vid)
+    while len(_lyrics_cache) > LYRICS_MAX:
+        _lyrics_cache.popitem(last=False)
+
+
+def _field(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+async def _ytmusic_lyrics(ytm: YTMusic, auth: YTMusic | None, vid: str, settings: Settings) -> tuple[list[dict], str]:
+    """(timed lines, plain text) from YouTube Music; either may be empty."""
+    try:
+        wp = await call_preferring_account(auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, limit=1), settings, "lyrics id")
+        browse = wp.get("lyrics") if isinstance(wp, dict) else None
+        if not browse:
+            return [], ""
+        raw = await call_preferring_account(auth, ytm, lambda y: y.get_lyrics(browse, timestamps=True), settings, "lyrics")
+    except ApiError:
+        return [], ""
+    if not raw:
+        return [], ""
+    lyr = _field(raw, "lyrics")
+    if _field(raw, "hasTimestamps") and isinstance(lyr, list):
+        lines = [{"start_ms": int(_field(x, "start_time") or 0), "text": str(_field(x, "text") or "")} for x in lyr]
+        return [x for x in lines if x["text"].strip() or x["start_ms"]], ""
+    return [], str(lyr or "")
+
+
+@app.get("/lyrics", response_model=LyricsBody, responses={**ERROR_RESPONSES, 404: {"model": ErrorBody}})
+async def lyrics(
+    ytm: YTMDep,
+    auth: YTMAuthDep,
+    settings: SettingsDep,
+    video_id: Annotated[str, Query(alias="videoId")] = "",
+    title: Annotated[str, Query(max_length=300)] = "",
+    artist: Annotated[str, Query(max_length=300)] = "",
+    duration: Annotated[int, Query(ge=0, le=7200)] = 0,
+) -> LyricsBody:
+    """The song's lyrics, timed when possible: YouTube Music, then LRCLIB."""
+    vid = video_id.strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ApiError(400, "invalid_video_id", "query parameter 'videoId' must be an 11-character YouTube ID")
+    cached, body = _lyrics_get(vid)
+    if not cached:
+        body = await _find_lyrics(ytm, auth, vid, title, artist, duration, settings)
+        _lyrics_put(vid, body)
+    if body is None:
+        raise ApiError(404, "no_lyrics", "No lyrics available for this song")
+    return body
+
+
+async def _find_lyrics(ytm, auth, vid, title, artist, duration, settings) -> LyricsBody | None:
+    yt_lines, yt_plain = await _ytmusic_lyrics(ytm, auth, vid, settings)
+    if yt_lines:
+        return LyricsBody(source="ytmusic", synced=True, lines=[LyricLineBody(**x) for x in yt_lines])
+    lrc = None
+    try:
+        lrc = await asyncio.wait_for(asyncio.to_thread(fetch_lrclib, title, artist, duration), timeout=settings.search_timeout_seconds)
+    except Exception:  # LRCLIB down or slow: just a fallback
+        logger.warning("LRCLIB lookup failed", exc_info=True)
+    if lrc and lrc.get("synced"):
+        lines = parse_lrc(lrc["synced"])
+        if lines:
+            return LyricsBody(source="lrclib", synced=True, lines=[LyricLineBody(**x) for x in lines])
+    if yt_plain.strip():
+        return LyricsBody(source="ytmusic", synced=False, text=yt_plain)
+    if lrc and (lrc.get("plain") or "").strip():
+        return LyricsBody(source="lrclib", synced=False, text=lrc["plain"])
+    return None

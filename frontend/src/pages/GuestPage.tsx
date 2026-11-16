@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ControlsPanel } from '../components/ControlsPanel'
 import { FirstSongTip } from '../components/guest/FirstSongTip'
+import { LyricsDock } from '../components/LyricsDock'
 import { SplitPane } from '../components/ui/SplitPane'
 import { EffectsLayer } from '../effects/EffectsLayer'
 import { ConfirmDialog, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { Banners, GuestHeader, NicknamePrompt } from '../components/guest/GuestChrome'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
 import { PeoplePanel } from '../components/PeopleList'
-import { HeroArt, NowPlayingInfo } from '../components/ui/Hero'
+import { NowPlayingInfo } from '../components/ui/Hero'
 import { Backdrop } from '../components/ui/overlay'
 import { QueueList } from '../components/guest/QueueList'
 import { SearchBar, SearchResults } from '../components/guest/SearchPanel'
@@ -19,7 +20,6 @@ import { useSongSearch } from '../hooks/useSongSearch'
 import { t } from '../i18n/en'
 import { myPendingCount, powersOf, protectedIds } from '../lib/guest'
 import { getNickname, hasChosenNickname, setNickname } from '../lib/identity'
-import { getListenPref, setListenPref } from '../lib/prefs'
 import { useRoomStore } from '../stores/roomStore'
 import type { EndReason, QueueItem, Song } from '../types/ws'
 
@@ -92,7 +92,6 @@ function GuestRoom({
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Record<string, Pending>>({})
-  const [listening, setListening] = useState(getListenPref)
   const [volume, setVolume] = useLocalVolume()
   const search = useSongSearch(query)
   const mine = myPendingCount(queue)
@@ -125,18 +124,12 @@ function GuestRoom({
     unpin: (item: QueueItem) => send('host_unpin_song', { itemId: item.id }),
     remove: (item: QueueItem) => send('host_remove_song', { itemId: item.id }),
     ban: (item: QueueItem) => item.addedBy && send('host_ban_guest', { publicId: item.addedBy.publicId }),
+    playNow: isCohost ? (item: QueueItem) => send('host_play_now', { itemId: item.id }) : undefined,
     // Moderators can't ban staff; the co-host can ban moderators (the server enforces it too).
     protectedIds: protectedIds(roster, powers),
   }
-  const toggleListening = () => {
-    setListening((on) => {
-      setListenPref(!on)
-      return !on
-    })
-  }
 
   const current = nowPlaying?.id ?? ''
-  const art = listening ? null : <HeroArt item={nowPlaying} className="h-32 w-32 sm:h-40 sm:w-40 xl:h-48 xl:w-48" />
 
   return (
     <div className="min-h-full pb-[env(safe-area-inset-bottom)]" data-testid="guest-page" data-room={code}>
@@ -155,10 +148,10 @@ function GuestRoom({
         <div className="flex min-w-0 flex-col gap-4">
           <Banners hostAway={synced && online && !hostConnected} locked={locked} />
 
-          <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card" data-listening={listening}>
-            {listening && <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} />}
+          {/* Every guest listens on their own device (the volume slider / mute silence it). */}
+          <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card">
+            <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-              {art}
               <NowPlayingInfo
                 item={nowPlaying}
                 paused={paused}
@@ -167,16 +160,7 @@ function GuestRoom({
                 titleTestid="guest-now-title"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {listening && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
-              <button
-                onClick={toggleListening}
-                className={`min-h-12 rounded-2xl px-5 text-sm font-semibold transition ${listening ? 'bg-surface-2 text-muted hover:bg-white/12 hover:text-ink' : 'bg-accent-grad text-white shadow-lg shadow-accent/25 hover:brightness-110'}`}
-                data-testid="listen-toggle"
-              >
-                {listening ? t.listen.stop : t.listen.start}
-              </button>
-            </div>
+            <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
           </section>
 
           {isMod && (
@@ -235,6 +219,7 @@ function GuestRoom({
           className={`min-w-0 flex-col gap-4 lg:sticky lg:top-[5.25rem] lg:flex lg:h-[calc(100dvh-6.75rem)] ${searching ? 'hidden' : 'flex'}`}
           data-testid="guest-right"
         >
+          <LyricsDock />
           <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
           <PeoplePanel
             users={roster}

@@ -120,10 +120,6 @@ try {
   const gCollapsed = await togglePeople(guest, 'guest-queue')
   check(gCollapsed > gOpen + 20, 'guest: hiding the people list grows the queue', `${Math.round(gOpen)} -> ${Math.round(gCollapsed)} px`)
   await togglePeople(guest, 'guest-queue')
-  await guest.click('[data-testid=listen-toggle]')
-  await sleep(2500)
-  await guest.screenshot({ path: join(OUT, 'layout-guest-1440-not-listening.png') })
-  await guest.click('[data-testid=listen-toggle]')
 
   // Guest on a phone
   await guest.setViewportSize({ width: 390, height: 844 })

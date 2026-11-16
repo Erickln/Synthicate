@@ -24,6 +24,8 @@ export interface HostControlProps {
   onAcceptVideos: (accept: boolean) => void
   onImport: (url: string) => boolean
   onEnd: () => void
+  /** Replaces the plain playlist-link form (the host's search-or-import box). */
+  searchBox?: ReactNode
 }
 
 /**
@@ -110,7 +112,8 @@ export function ControlsPanel({
         )}
       </div>
 
-      {host && (
+      {host?.searchBox}
+      {host && !host.searchBox && (
         <form onSubmit={importPlaylist} className="flex gap-2" data-testid="import-form" title={t.queue.importNote}>
           <input
             value={playlistUrl}

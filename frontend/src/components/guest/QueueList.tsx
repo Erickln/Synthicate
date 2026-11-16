@@ -7,6 +7,8 @@ export interface ModActions {
   unpin: (item: QueueItem) => void
   remove: (item: QueueItem) => void
   ban: (item: QueueItem) => void
+  /** Co-host only (host powers). */
+  playNow?: (item: QueueItem) => void
   /** Public IDs moderators can't ban (the host and other moderators). */
   protectedIds: Set<string>
 }
@@ -44,6 +46,11 @@ export function QueueList({
             actions={
               mod && (
                 <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="mod-row-actions">
+                  {mod.playNow && (
+                    <RowButton onClick={() => mod.playNow?.(item)} testid="mod-play-now">
+                      {t.playNow.button}
+                    </RowButton>
+                  )}
                   <RowButton onClick={() => (item.pinned ? mod.unpin(item) : mod.moveTop(item))} testid={item.pinned ? 'mod-unpin' : 'mod-move-top'}>
                     {item.pinned ? t.host.controls.unpin : t.guest.moveTop}
                   </RowButton>

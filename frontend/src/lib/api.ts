@@ -75,3 +75,22 @@ export const searchSongs = (q: string, signal?: AbortSignal) =>
   request<Song[]>(`/api/search?q=${encodeURIComponent(q)}`, { signal })
 
 export const isValidRoomCode = (code: string) => /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/.test(code)
+
+export interface LyricLine {
+  startMs: number
+  text: string
+}
+
+/** Timed lyrics (synced: lines) or plain text. source: where they came from. */
+export interface Lyrics {
+  source: 'ytmusic' | 'lrclib'
+  synced: boolean
+  lines: LyricLine[]
+  text: string
+}
+
+/** Lyrics for a song (YouTube Music, else LRCLIB). Rejects with ApiError 404 no_lyrics when none. */
+export function getLyrics(song: Song, signal?: AbortSignal): Promise<Lyrics> {
+  const q = new URLSearchParams({ videoId: song.videoId, title: song.title, artist: song.artist, duration: String(song.durationSeconds) })
+  return request<Lyrics>(`/api/lyrics?${q}`, { signal })
+}

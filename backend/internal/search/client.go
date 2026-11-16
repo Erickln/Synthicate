@@ -40,6 +40,10 @@ var (
 	ErrUnavailable  = &Error{http.StatusBadGateway, "search_unavailable", "search service is unavailable"}
 	// ErrNotConnected: no YouTube Music account is connected to the search service (For You).
 	ErrNotConnected = &Error{http.StatusConflict, "not_connected", "no YouTube Music account is connected"}
+	// ErrLoginExpired: an account is connected but YouTube rejects its saved login.
+	ErrLoginExpired = &Error{http.StatusConflict, "login_expired", "the YouTube Music login expired; run ./scripts/connect-ytmusic.sh"}
+	// ErrNoLyrics: neither YouTube Music nor LRCLIB has lyrics for the song.
+	ErrNoLyrics = &Error{http.StatusNotFound, "no_lyrics", "no lyrics available for this song"}
 )
 
 // Client calls the Python search service, caching search results.
@@ -146,8 +150,55 @@ func (c *Client) get(ctx context.Context, path string, params url.Values) ([]roo
 		}
 		return nil, &Error{http.StatusBadRequest, "invalid_request", "invalid search request"}
 	case resp.StatusCode == http.StatusConflict:
-		return nil, ErrNotConnected
+		return nil, conflictError(body)
 	case resp.StatusCode == http.StatusGatewayTimeout:
+		return nil, ErrTimeout
+	default:
+		return nil, ErrUnavailable
+	}
+}
+
+// conflictError maps the search service's 409s: no account, or an expired login.
+func conflictError(body []byte) error {
+	var ue upstreamError
+	if json.Unmarshal(body, &ue) == nil && ue.Error.Code == "login_expired" {
+		return ErrLoginExpired
+	}
+	return ErrNotConnected
+}
+
+// Lyrics returns the search service's lyrics JSON for a song as-is ({source, synced, lines|text}).
+// ErrNoLyrics when there are none.
+func (c *Client) Lyrics(ctx context.Context, videoID, title, artist string, durationSeconds int) (json.RawMessage, error) {
+	q := url.Values{"videoId": {videoID}, "title": {title}, "artist": {artist}, "duration": {strconv.Itoa(max(0, durationSeconds))}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/lyrics?"+q.Encode(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	hc := &http.Client{Timeout: max(c.http.Timeout, 20*time.Second)} // two sources, maybe both
+	resp, err := hc.Do(req)
+	if err != nil {
+		if isTimeout(err) {
+			return nil, ErrTimeout
+		}
+		return nil, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if !json.Valid(body) {
+			return nil, ErrUnavailable
+		}
+		return body, nil
+	case http.StatusNotFound:
+		return nil, ErrNoLyrics
+	case http.StatusBadRequest:
+		return nil, &Error{http.StatusBadRequest, "invalid_request", "invalid lyrics request"}
+	case http.StatusGatewayTimeout:
 		return nil, ErrTimeout
 	default:
 		return nil, ErrUnavailable
@@ -230,7 +281,7 @@ func (c *Client) callJSON(ctx context.Context, method, path string, body []byte,
 		}
 		return nil
 	case resp.StatusCode == http.StatusConflict:
-		return ErrNotConnected
+		return conflictError(data)
 	case resp.StatusCode == http.StatusGatewayTimeout:
 		return ErrTimeout
 	default:

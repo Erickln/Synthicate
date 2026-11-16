@@ -110,6 +110,39 @@ export const en = {
     unlike: 'Remove like on YouTube Music',
   },
 
+  playNow: {
+    button: 'Play now',
+    tip: 'Play this song right now (the current song ends).',
+  },
+
+  lyrics: {
+    button: 'Lyrics',
+    title: 'Lyrics',
+    full: 'All lyrics',
+    line: 'Current line',
+    loading: 'Looking for lyrics…',
+    none: 'No lyrics available for this song.',
+    failed: 'Couldn’t load the lyrics right now.',
+    nothing: 'Lyrics appear here when a song plays.',
+    notTimed: 'These lyrics aren’t timed, so only the full text is shown.',
+    lineNeedsTimed: 'Current-line mode needs timed lyrics (this song only has plain text).',
+    source: (s: string) => `Lyrics: ${s === 'lrclib' ? 'LRCLIB' : 'YouTube Music'}`,
+    resize: 'Drag to resize the lyrics (double-click to reset)',
+    show: 'Show the lyrics of the current song',
+    hide: 'Hide the lyrics',
+  },
+
+  hostSearch: {
+    placeholder: 'Search songs, or paste a playlist / song link',
+    import: 'Import',
+    importTip: 'Import this playlist, or the mix of this song (0 votes each)',
+    close: 'Close results',
+  },
+
+  login: {
+    expired: 'Your YouTube Music login expired: likes and personal autoplay are off. Run ./scripts/connect-ytmusic.sh, then restart the party.',
+  },
+
   split: {
     handle: 'Drag to resize the columns (double-click to reset)',
   },
@@ -174,8 +207,6 @@ export const en = {
   },
 
   listen: {
-    stop: 'Do not listen on this device',
-    start: 'Listen on this device',
     tapToStart: 'Tap to start listening',
     loading: 'Starting the music on this device…',
     paused: 'Paused by the host',

@@ -32,9 +32,20 @@ type Searcher interface {
 	Search(ctx context.Context, q string) ([]room.Song, error)
 }
 
+// Lyricist fetches lyrics (search.Client); Catalog gives trusted song metadata (search.Client).
+type Lyricist interface {
+	Lyrics(ctx context.Context, videoID, title, artist string, durationSeconds int) (json.RawMessage, error)
+}
+
+type Catalog interface {
+	Lookup(videoID string) (room.Song, bool)
+}
+
 type Deps struct {
 	Rooms     RoomStore
 	Search    Searcher
+	Lyrics    Lyricist // optional: GET /api/lyrics
+	Catalog   Catalog  // optional: song metadata for lyrics lookups
 	PingMongo func(ctx context.Context) error
 	Logger    *slog.Logger
 	WS        http.Handler // GET /ws (WebSocket hub); optional
@@ -47,6 +58,7 @@ type Deps struct {
 	// Optional overrides (tests). Zero values use production defaults.
 	CreateLimiter *RateLimiter
 	SearchLimiter *RateLimiter
+	LyricsLimiter *RateLimiter
 }
 
 type server struct {
@@ -63,6 +75,9 @@ func NewRouter(d Deps) http.Handler {
 	}
 	if d.SearchLimiter == nil {
 		d.SearchLimiter = NewRateLimiter(500*time.Millisecond, 10)
+	}
+	if d.LyricsLimiter == nil {
+		d.LyricsLimiter = NewRateLimiter(2*time.Second, 6)
 	}
 	s := &server{d}
 
@@ -98,6 +113,9 @@ func NewRouter(d Deps) http.Handler {
 			r.Post("/session/host", s.claimHost)
 		}
 		r.With(d.SearchLimiter.Middleware).Get("/search", s.search)
+		if d.Lyrics != nil {
+			r.With(d.LyricsLimiter.Middleware).Get("/lyrics", s.lyrics)
+		}
 	})
 	return r
 }

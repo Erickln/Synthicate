@@ -57,6 +57,7 @@ export interface ClientPayloads {
   host_set_accept_videos: { accept: boolean }
   host_import_playlist: { url: string }
   host_like_song: { videoId: string; like: boolean }
+  host_play_now: { itemId: string }
 }
 
 /** Host "songs per person" choices; 0 = unlimited (the default). */
@@ -82,7 +83,7 @@ export interface ServerPayloads {
   role_updated: { role: Role }
   import_done: { title: string; added: number; skipped: number }
   /** To the /host tab only: available=false means no YouTube Music account is connected. */
-  like_status: { videoId: string; liked: boolean; available: boolean }
+  like_status: { videoId: string; liked: boolean; available: boolean; expired?: boolean }
   /** positionMs = playback position at serverTime (unix ms). */
   now_playing: { item: QueueItem | null; paused: boolean; positionMs: number; serverTime: number }
   host_status: { connected: boolean }

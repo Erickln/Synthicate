@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ControlsPanel } from '../components/ControlsPanel'
 import { ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
+import { LyricsDock } from '../components/LyricsDock'
 import { LikeButton } from '../components/host/LikeButton'
 import { EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../components/TopBar'
 import { SplitPane } from '../components/ui/SplitPane'
 import { EffectsLayer } from '../effects/EffectsLayer'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
-import { AddSongDrawer } from '../components/host/AddSongDrawer'
+import { HOST_SEARCH_ID, HostSearchBox } from '../components/host/HostSearchBox'
 import { JoinPanel } from '../components/host/HostPanels'
 import { SortableQueue } from '../components/host/SortableQueue'
-import { PlusIcon } from '../components/icons'
 import { VolumeControl } from '../components/media'
 import { PeoplePanel } from '../components/PeopleList'
 import { NowPlayingInfo } from '../components/ui/Hero'
-import { BarButton, Backdrop } from '../components/ui/overlay'
+import { Backdrop } from '../components/ui/overlay'
 import { usePublicUrl } from '../hooks/usePublicUrl'
 import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
@@ -92,10 +92,14 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
   // false = clean stream (H): no toolbar, no row buttons, read-only queue.
   const [controlsVisible, setControlsVisible] = useState(true)
   const [dialog, setDialog] = useState<Dialog>(null)
-  const [adding, setAdding] = useState(false)
-  const closeDrawer = useCallback(() => setAdding(false), [])
   const online = status === 'open'
   const interactive = controlsVisible && online
+
+  // The connected YouTube Music login expired: say so once (likes and personal autoplay stop).
+  const loginExpired = useRoomStore((st) => st.like?.expired === true)
+  useEffect(() => {
+    if (loginExpired) useRoomStore.getState().pushToast(t.login.expired, 'error')
+  }, [loginExpired])
 
   // A closed room's token is useless.
   useEffect(() => {
@@ -123,7 +127,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
   // Keyboard shortcuts (ignored while typing, or while a dialog or the drawer is open).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog || adding || e.ctrlKey || e.metaKey || e.altKey) return
+      if (dialog || e.ctrlKey || e.metaKey || e.altKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       switch (e.key.toLowerCase()) {
@@ -148,7 +152,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         case 'a':
           if (online) {
             setControlsVisible(true)
-            setAdding(true)
+            setTimeout(() => document.getElementById(HOST_SEARCH_ID)?.focus(), 0)
           }
           break
         default:
@@ -158,7 +162,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, adding, online, skip, togglePause, toggleLock, toggleQr, restart])
+  }, [dialog, online, skip, togglePause, toggleLock, toggleQr, restart])
 
   if (end) return <EndScreen reason={end} action={end === 'room_closed' || end === 'room_not_found' ? onRestart(t.session.newParty) : undefined} />
 
@@ -176,9 +180,6 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
             <>
               <EffectsMenu />
               <GitHubButton />
-              <BarButton testid="ctl-add" primary disabled={!online} onClick={() => setAdding(true)} title={t.admin.shortcuts}>
-                <PlusIcon className="h-5 w-5" /> {t.host.controls.addSong}
-              </BarButton>
             </>
           )}
         </header>
@@ -201,13 +202,17 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
               <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
             </div>
             <div className="flex flex-col gap-2.5 px-2">
-              <NowPlayingInfo item={nowPlaying} paused={paused} locked={locked} empty={t.host.nothingPlaying} testid="now-playing" titleTestid="now-title" size="md" />
-              {controlsVisible && (
-                <div className="flex items-center gap-2">
-                  <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
-                  <LikeButton send={send} nowPlaying={nowPlaying} />
-                </div>
-              )}
+              <NowPlayingInfo
+                item={nowPlaying}
+                paused={paused}
+                locked={locked}
+                empty={t.host.nothingPlaying}
+                testid="now-playing"
+                titleTestid="now-title"
+                size="md"
+                aside={controlsVisible && <LikeButton send={send} nowPlaying={nowPlaying} />}
+              />
+              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
             </div>
           </section>
 
@@ -230,6 +235,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
                 onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
                 onImport: (url) => !!send('host_import_playlist', { url }),
                 onEnd: () => confirm({ kind: 'end' }),
+                searchBox: <HostSearchBox send={send} queue={queue} nowPlaying={nowPlaying} disabled={!online} />,
               }}
             />
           )}
@@ -238,10 +244,12 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         right={
         <div className="flex min-h-0 flex-col gap-4" data-testid="host-right">
           {showQr && <JoinPanel url={`${publicBase}/`} compact />}
+          <LyricsDock showToggle={controlsVisible} />
           <SortableQueue
             queue={queue}
             interactive={interactive}
             onVote={(item) => send('toggle_vote', { itemId: item.id })}
+            onPlayNow={(item) => send('host_play_now', { itemId: item.id })}
             onMove={(item, toIndex) => send('host_move_song', { itemId: item.id, toIndex })}
             onUnpin={(item) => send('host_unpin_song', { itemId: item.id })}
             onRemove={(item) => send('host_remove_song', { itemId: item.id })}
@@ -258,7 +266,6 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
       />
       <EffectsLayer />
 
-      {adding && controlsVisible && online && <AddSongDrawer send={send} queue={queue} nowPlaying={nowPlaying} onClose={closeDrawer} />}
 
       {dialog?.kind === 'end' && (
         <ConfirmDialog

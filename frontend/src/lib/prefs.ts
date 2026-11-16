@@ -5,9 +5,6 @@ import { readKey, writeKey } from './storage'
 const read = readKey
 const write = writeKey
 
-/** "Listen on this device" is ON unless the guest opted out. */
-export const getListenPref = (): boolean => read('syn.listen') !== '0'
-export const setListenPref = (on: boolean): void => write('syn.listen', on ? '1' : '0')
 
 export interface VolumeState {
   level: number // 0-100

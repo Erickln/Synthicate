@@ -85,6 +85,54 @@ try {
   check(await waitFor(async () => (await host.locator('[data-testid=join-panel]').count()) === 1, 3000), 'the top-row QR button shows the QR card')
   await host.click('[data-testid=ctl-qr]')
 
+  // 5b. Lyrics (YouTube Music, else LRCLIB; live network): toggle, timed lines follow the music,
+  // "current line" mode, resizable, all remembered after a reload.
+  await carla.click('[data-testid=lyrics-toggle]')
+  const lyr = carla.locator('[data-testid=lyrics-panel]')
+  const lyrStatus = await waitFor(async () => { const st = await lyr.getAttribute('data-status').catch(() => null); return st === 'ready' || st === 'none' || st === 'error' ? st : null }, 30000)
+  const lyrSource = await lyr.getAttribute('data-source').catch(() => null)
+  const lyrSynced = (await lyr.getAttribute('data-synced').catch(() => null)) === 'true'
+  check(lyrStatus === 'ready' && lyrSynced, 'the lyrics panel opens with timed lyrics for the current song', `status=${lyrStatus} source=${lyrSource} synced=${lyrSynced}`)
+  check(await waitFor(async () => (await carla.locator('[data-testid=lyrics-line][data-current=true]').count()) === 1, 30000), 'the current line is highlighted as the song plays', `${await carla.locator('[data-testid=lyrics-line]').count()} lines`)
+  await carla.click('[data-testid=lyrics-mode-line]')
+  const curLine = await waitFor(async () => (await carla.locator('[data-testid=lyrics-current]').textContent().catch(() => ''))?.trim() || null, 5000)
+  check(curLine && (await lyr.getAttribute('data-mode')) === 'line', '"Current line" mode shows the line being sung', curLine ?? '')
+  await carla.screenshot({ path: join(OUT, 'extras-lyrics.png') })
+  const h0 = (await lyr.boundingBox())?.height ?? 0
+  const handle = await carla.locator('[data-testid=lyrics-resize]').boundingBox()
+  await carla.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+  await carla.mouse.down()
+  await carla.mouse.move(handle.x + handle.width / 2, handle.y + 120, { steps: 10 })
+  await carla.mouse.up()
+  await sleep(300)
+  const h1 = (await lyr.boundingBox())?.height ?? 0
+  await carla.reload()
+  await carla.waitForSelector('[data-testid=lyrics-panel]', { timeout: 15000 })
+  await sleep(800)
+  const h2 = (await carla.locator('[data-testid=lyrics-panel]').boundingBox())?.height ?? 0
+  const modeKept = await carla.getAttribute('[data-testid=lyrics-panel]', 'data-mode')
+  check(h1 > h0 + 60 && Math.abs(h2 - h1) < 12 && modeKept === 'line', 'dragging resizes the lyrics; open, mode and size survive a reload', `${Math.round(h0)} -> ${Math.round(h1)} -> ${Math.round(h2)} px, mode=${modeKept}`)
+  await carla.click('[data-testid=lyrics-toggle]')
+  check((await carla.locator('[data-testid=lyrics-panel]').count()) === 0, 'the Lyrics button hides the panel')
+
+  // 5c. Host: title on the left, artist + tags on the right; hover details on the resize wall.
+  const titleBox = await host.locator('[data-testid=now-title]').boundingBox()
+  const metaBox = await host.locator('[data-testid=hero-meta]').boundingBox()
+  check(titleBox && metaBox && metaBox.x > titleBox.x + 100 && metaBox.y < titleBox.y + titleBox.height, 'host hero: artist and tags sit to the right of the title', JSON.stringify({ titleBox, metaBox }))
+  await host.locator('[data-testid=split-handle]').hover()
+  const splitTip = await waitFor(async () => host.locator('[data-testid=tooltip]').textContent().catch(() => null), 3000)
+  check(splitTip && /resize/i.test(splitTip), 'hovering the resize wall explains it', splitTip ?? '')
+
+  // 5d. Play now (host): any queued song starts right away.
+  const pick = host.locator('[data-testid=queue-item]').nth(3)
+  const pickTitle = await pick.getAttribute('data-title')
+  await pick.hover()
+  await pick.locator('[data-testid=row-play-now]').hover()
+  const playTip = await waitFor(async () => host.locator('[data-testid=tooltip]').textContent().catch(() => null), 3000)
+  await pick.locator('[data-testid=row-play-now]').click()
+  check(await waitFor(async () => (await host.locator('[data-testid=now-title]').textContent()) === pickTitle && (await carla.locator('[data-testid=guest-now-title]').textContent()) === pickTitle, 10000), 'Play now starts that song for everyone', `${pickTitle} · tip: ${playTip}`)
+  await unlockHostSound(host)
+
   // 6. Secret animations: off by default; 10 quick logo clicks turn them on (this device only).
   check((await carla.getAttribute('[data-testid=effects-layer]', 'data-effects')) === 'off' && (await carla.locator('[data-testid=effects-menu]').count()) === 0, 'animations are off by default (and hidden)')
   await clickLogo(carla, 5)

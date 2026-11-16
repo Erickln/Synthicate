@@ -113,28 +113,28 @@ try {
   await rows.first().locator('[data-testid=unpin]').click()
   check(await waitFor(async () => (await page.locator('[data-testid=queue-item][data-pinned=true]').count()) === 0), 'unpin returns the song to vote order')
 
-  // 8. Host adds a song from the drawer (A key) -> "Host pick"; results are labeled Song/Video
+  // 8. Host adds a song from the guest-style search box (A focuses it) -> "Host pick"; results are labeled Song/Video
   await page.keyboard.press('a')
-  await page.waitForSelector('[data-testid=add-song-drawer]')
-  await page.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'daft punk around the world')
-  await waitFor(async () => (await page.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
-  const kinds = await page.$$eval('[data-testid=add-song-drawer] [data-testid=search-result]', (els) => els.map((e) => e.dataset.kind))
+  check(await waitFor(async () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'host-search'), 2000), 'A focuses the host search box')
+  await page.fill('[data-testid=host-search]', 'daft punk around the world')
+  await waitFor(async () => (await page.getAttribute('[data-testid=host-search-results] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  const kinds = await page.$$eval('[data-testid=host-search-results] [data-testid=search-result]', (els) => els.map((e) => e.dataset.kind))
   check(kinds.length > 0 && kinds.every((k) => k === 'song' || k === 'video'), 'every search result is labeled Song or Video', `${kinds.filter((k) => k === 'song').length} songs, ${kinds.filter((k) => k === 'video').length} videos`)
-  await page.screenshot({ path: join(OUT, '3-add-drawer.png') })
-  await page.locator('[data-testid=add-song-drawer] [data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]').click()
+  await page.screenshot({ path: join(OUT, '3-host-search.png') })
+  await page.locator('[data-testid=host-search-results] [data-testid=search-result][data-kind=song]').first().locator('[data-testid=result-action]').click()
   const picked = await waitFor(async () => (await page.locator('[data-testid=queue-item][data-by-host=true]').count()) > 0)
   await page.keyboard.press('Escape')
-  check(picked && (await waitFor(async () => bob.has(/host pick/), 5000)), 'host adds a song from the drawer ("Host pick" for guests)')
+  check(picked && (await waitFor(async () => bob.has(/host pick/), 5000)), 'host adds a song from the search box ("Host pick" for guests)')
+  check((await page.locator('[data-testid=host-search-results]').count()) === 0, 'Escape closes the host search results')
 
   // 8b. Accept music videos off: video results can't be added (host drawer shows "Videos off")
   // The checkbox reflects the server's setting, so click and wait for the echo.
   await adminClick('ctl-accept-videos')
   await waitFor(async () => !(await page.isChecked('[data-testid=ctl-accept-videos]')), 3000)
   await closeOverlays()
-  await page.click('[data-testid=ctl-add]')
-  await page.fill('[data-testid=add-song-drawer] [data-testid=search-input]', 'daft punk get lucky official video')
-  await waitFor(async () => (await page.getAttribute('[data-testid=add-song-drawer] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
-  const videoStates = await page.$$eval('[data-testid=add-song-drawer] [data-testid=search-result][data-kind=video] [data-testid=result-action]', (els) => els.map((e) => e.dataset.state))
+  await page.fill('[data-testid=host-search]', 'daft punk get lucky official video')
+  await waitFor(async () => (await page.getAttribute('[data-testid=host-search-results] [data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+  const videoStates = await page.$$eval('[data-testid=host-search-results] [data-testid=search-result][data-kind=video] [data-testid=result-action]', (els) => els.map((e) => e.dataset.state))
   check(videoStates.length > 0 && videoStates.every((s) => s === 'videos-off'), 'videos off: video results are disabled', `${videoStates.length} videos`)
   await page.keyboard.press('Escape')
   await adminClick('ctl-accept-videos')
@@ -205,7 +205,7 @@ try {
   // 11b. Playlist import (host only, controls panel): a public YouTube Music playlist lands in the queue
   const before11b = await rows.count()
   await admin()
-  await page.fill('[data-testid=import-url]', 'https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i')
+  await page.fill('[data-testid=host-search]', 'https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i')
   await page.click('[data-testid=import-submit]')
   const imported = await waitFor(async () => (await page.getByText(/Added \d+ songs from/).count()) > 0, 40000)
   const toastText = imported ? await page.getByText(/Added \d+ songs from/).first().textContent() : ''
@@ -266,7 +266,8 @@ try {
 
   // 11b''. A song link (music.youtube.com/watch?v=…) imports that song's mix, also at 0 votes
   const importsBefore = (await snapshot()).filter((r) => r.imported).length
-  await page.fill('[data-testid=import-url]', 'https://music.youtube.com/watch?v=8wO83R4vsXk')
+  await page.fill('[data-testid=host-search]', 'https://music.youtube.com/watch?v=8wO83R4vsXk')
+  check((await page.locator('[data-testid=host-search-results]').count()) === 0 && (await page.locator('[data-testid=import-submit]').count()) === 1, 'a pasted link shows Import (not search results)')
   await page.click('[data-testid=import-submit]')
   const mixToast = await waitFor(async () => (await page.getByText(/Added \d+ songs? from “Mix – /).count()) > 0, 40000)
   const mixText = mixToast ? await page.getByText(/Added \d+ songs? from “Mix – /).first().textContent() : ''

@@ -13,7 +13,8 @@ import { CSS } from '@dnd-kit/utilities'
 import { t } from '../../i18n/en'
 import { applyMove } from '../../lib/queueOrder'
 import type { QueueItem } from '../../types/ws'
-import { BanIcon, CloseIcon, GripIcon, PinIcon } from '../icons'
+import { BanIcon, CloseIcon, GripIcon, PinIcon, PlayIcon } from '../icons'
+import { Tip } from '../ui/Tip'
 import { QueueRow, VoteButton } from '../ui/queue'
 
 interface Props {
@@ -21,13 +22,14 @@ interface Props {
   /** False on the clean stream (H) or while offline: a read-only list. */
   interactive: boolean
   onVote: (item: QueueItem) => void
+  onPlayNow: (item: QueueItem) => void
   onMove: (item: QueueItem, toIndex: number) => void
   onUnpin: (item: QueueItem) => void
   onRemove: (item: QueueItem) => void
   onBan: (item: QueueItem) => void
 }
 
-type RowActions = Pick<Props, 'onVote' | 'onUnpin' | 'onRemove' | 'onBan'>
+type RowActions = Pick<Props, 'onVote' | 'onPlayNow' | 'onUnpin' | 'onRemove' | 'onBan'>
 
 /**
  * The host's queue. Interactive: drag-and-drop (dropping a song pins it to that slot on the
@@ -89,7 +91,7 @@ export function SortableQueue({ queue, interactive, onMove, ...actions }: Props)
   )
 }
 
-function SortableRow({ item, index, onVote, onUnpin, onRemove, onBan }: { item: QueueItem; index: number } & RowActions) {
+function SortableRow({ item, index, onVote, onPlayNow, onUnpin, onRemove, onBan }: { item: QueueItem; index: number } & RowActions) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: item.id })
   const iconBtn = 'flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-white/10 hover:text-ink'
   return (
@@ -117,6 +119,11 @@ function SortableRow({ item, index, onVote, onUnpin, onRemove, onBan }: { item: 
         // Row actions appear on hover as an overlay (no layout space), so titles keep the room in the
         // narrow right column. The "Pinned by host" badge shows the pin state at all times.
         <span className="absolute right-[4.5rem] top-1/2 flex -translate-y-1/2 gap-1 rounded-xl bg-bg/85 p-1 opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+          <Tip attach text={t.playNow.tip}>
+            <button onClick={() => onPlayNow(item)} aria-label={t.playNow.button} className={`${iconBtn} text-accent-2`} data-testid="row-play-now">
+              <PlayIcon className="h-4 w-4" />
+            </button>
+          </Tip>
           {item.pinned && (
             <button
               onClick={() => onUnpin(item)}

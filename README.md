@@ -33,6 +33,10 @@ Notes:
 - While the party runs, anyone with the link can join. Stop the script when the party is over.
 - The screen is split in two, made for a half-width browser window. **Left:** Now Playing and your controls (skip, pause, restart, lock, clear queue, QR code, copy link, end party, songs per person, music videos on/off, playlist import). **Right:** the queue, with the people list under it. **Hide** the people list to give the queue more room.
 - Host shortcuts: `A` add song · `S` skip · `R` restart song · `P` pause · `L` lock queue · `Q` show/hide QR (hidden by default) · `H` clean stream (hides the toolbar, controls and buttons).
+- **Add songs (host):** type in the search box under the controls (or press `A`), or paste a playlist / song link there and press **Import**.
+- **Play now (host):** hover a song in the queue and press ▶ to play it right away.
+- **Lyrics:** press **Lyrics** above the queue. Choose **All lyrics** or **Current line**, drag the panel's bottom edge to resize it. Lyrics come from YouTube Music, or from LRCLIB (lrclib.net) when YouTube Music has none; not every song has lyrics, and the current-line mode needs timed lyrics.
+- If the terminal or the host page says your **YouTube Music login expired**, run `./scripts/connect-ytmusic.sh` again and restart the party (likes and personal autoplay need it).
 - **Resize the columns:** drag the thin wall between the left and right sides (double-click it to reset). Each device remembers its own split.
 - **Like songs (host):** with your YouTube Music account connected, a heart next to the volume likes the current song on your account.
 - Song titles and artists link to YouTube Music (official videos to YouTube), and hovering a tag (Song, Autoplay, Playlist…) explains it.

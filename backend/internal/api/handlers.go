@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -125,4 +129,45 @@ func (s *server) claimHost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Logger.Info("host claimed party", "code", code)
 	writeJSON(w, http.StatusOK, map[string]string{"code": code, "hostToken": token})
+}
+
+var lyricsVideoIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+
+// lyrics returns a song's lyrics (YouTube Music, else LRCLIB). Title/artist/length come from the
+// server's own catalog when it knows the song; otherwise from the query (length-limited), as songs
+// can outlive the in-memory catalog across restarts.
+func (s *server) lyrics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	vid := q.Get("videoId")
+	if !lyricsVideoIDRe.MatchString(vid) {
+		writeError(w, http.StatusBadRequest, "invalid_video_id", "videoId must be an 11-character YouTube ID")
+		return
+	}
+	clip := func(v string) string {
+		v = strings.TrimSpace(v)
+		if utf8.RuneCountInString(v) > 200 {
+			v = string([]rune(v)[:200])
+		}
+		return v
+	}
+	title, artist := clip(q.Get("title")), clip(q.Get("artist"))
+	dur, _ := strconv.Atoi(q.Get("duration"))
+	if s.Catalog != nil {
+		if song, ok := s.Catalog.Lookup(vid); ok {
+			title, artist, dur = song.Title, song.Artist, song.DurationSeconds
+		}
+	}
+	body, err := s.Lyrics.Lyrics(r.Context(), vid, title, artist, min(max(dur, 0), 7200))
+	if err != nil {
+		var se *search.Error
+		if errors.As(err, &se) {
+			writeError(w, se.Status, se.Code, se.Message)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "lyrics failed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=600")
+	_, _ = w.Write(body)
 }

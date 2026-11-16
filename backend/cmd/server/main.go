@@ -94,6 +94,8 @@ func run() error {
 		WS:            wsHub.Handler(),
 		Static:        static,
 		Sessions:      hub.NewSessions(wsHub, rooms),
+		Lyrics:        searchClient,
+		Catalog:       searchClient,
 		PublicURL:     cfg.PublicURL,
 		HostOnlyRooms: cfg.HostOnlyRooms,
 		Search:        searchClient,

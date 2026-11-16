@@ -82,8 +82,19 @@ LIKED_RESULT = {"tracks": [
 ]}
 
 
+from ytmusicapi.models.lyrics import LyricLine
+
+# Lyrics fixtures: "tttttttttt1" has timed YouTube Music lyrics, "ppppppppppp" only plain ones.
+LYRICS_BROWSE = {"tttttttttt1": "MPLYt_timed", "ppppppppppp": "MPLYt_plain"}
+LYRICS = {
+    "MPLYt_timed": {"lyrics": [LyricLine("Hello", 1000, 2000, 1), LyricLine("World", 2500, 3000, 2)], "source": "LyricFind", "hasTimestamps": True},
+    "MPLYt_plain": {"lyrics": "Plain words\nMore words", "source": "LyricFind", "hasTimestamps": False},
+}
+
+
 class FakeYTMusic:
-    def __init__(self, *, fail: bool = False, delay: float = 0.0, fail_videos_only: bool = False):
+    def __init__(self, *, fail: bool = False, delay: float = 0.0, fail_videos_only: bool = False, expired: bool = False):
+        self.expired = expired
         self.fail = fail
         self.fail_videos_only = fail_videos_only
         self.delay = delay
@@ -111,7 +122,8 @@ class FakeYTMusic:
         if limit == 1 and videoId and not radio:
             self.calls.append(("like_status", videoId))
             self._maybe_fail()
-            return {"tracks": [{"videoId": videoId, "likeStatus": "LIKE" if videoId == SEED else "INDIFFERENT"}]}
+            return {"tracks": [{"videoId": videoId, "likeStatus": "LIKE" if videoId == SEED else "INDIFFERENT"}],
+                    "lyrics": LYRICS_BROWSE.get(videoId)}
         if playlistId:
             self.calls.append(("watch_playlist", playlistId, limit))
             self._maybe_fail()
@@ -124,6 +136,18 @@ class FakeYTMusic:
         self.calls.append(("rate", videoId, rating))
         self._maybe_fail()
         return {}
+
+    def get_lyrics(self, browseId, timestamps=False):
+        self.calls.append(("lyrics", browseId, timestamps))
+        self._maybe_fail()
+        return LYRICS.get(browseId)
+
+    def get_account_info(self):
+        self.calls.append(("account",))
+        if self.expired:
+            raise RuntimeError("Server returned HTTP 401: Unauthorized.")
+        self._maybe_fail()
+        return {"accountName": "x"}
 
     def get_home(self, limit=3):
         self.calls.append(("home", limit))
@@ -143,6 +167,8 @@ def make_client():
         app.dependency_overrides[get_ytm_auth] = lambda: account
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
         main_mod._home_cache.update(at=0.0, mixes=[], seeds=[])
+        main_mod._account_cache.update(at=0.0, valid=None)
+        main_mod._lyrics_cache.clear()
         return TestClient(app, raise_server_exceptions=False)
 
     yield _make
@@ -405,3 +431,62 @@ def test_like_status_and_rate(make_client):
     assert c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "INDIFFERENT"}).json() == {"liked": False}
     assert_error(c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "DISLIKE"}), 400, "invalid_rating")
     assert_error(c.get("/likestatus", params={"videoId": "bad"}), 400, "invalid_video_id")
+
+
+# --- login expired, /account ---------------------------------------------------------------------
+
+def test_expired_login_is_reported(make_client):
+    from app.main import is_auth_error
+    assert is_auth_error(RuntimeError("Server returned HTTP 401: Unauthorized."))
+    assert is_auth_error(KeyError("Unable to find 'x' on {'singleColumnBrowseResultsRenderer': {}}"))
+    assert not is_auth_error(RuntimeError("HTTP 500"))
+    expired = FakeYTMusic(expired=True)
+    expired.rate_song = lambda vid, rating: (_ for _ in ()).throw(RuntimeError("Server returned HTTP 401: Unauthorized."))
+    c = make_client(FakeYTMusic(), account=expired)
+    assert_error(c.post("/rate", json={"videoId": SEED, "rating": "LIKE"}), 409, "login_expired")
+    assert c.get("/account").json() == {"connected": True, "valid": False}
+    assert make_client(FakeYTMusic(), account=FakeYTMusic()).get("/account").json() == {"connected": True, "valid": True}
+    assert make_client(FakeYTMusic()).get("/account").json() == {"connected": False, "valid": False}
+
+
+# --- lyrics --------------------------------------------------------------------------------------
+
+def test_parse_lrc():
+    from app.lyrics import parse_lrc
+    lines = parse_lrc("[ar:Someone]\n[00:01.50] One\n[00:03.2]Two\n[01:00.000][00:02.00] Again\nno stamp")
+    assert [(x["start_ms"], x["text"]) for x in lines] == [(1500, "One"), (2000, "Again"), (3200, "Two"), (60000, "Again")]
+
+
+def test_lyrics_ytmusic_timed_first(make_client, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda *a, **k: (_ for _ in ()).throw(AssertionError("LRCLIB not needed")))
+    body = make_client(FakeYTMusic()).get("/lyrics", params={"videoId": "tttttttttt1", "title": "T", "artist": "A"}).json()
+    assert body["source"] == "ytmusic" and body["synced"] is True
+    assert body["lines"] == [{"startMs": 1000, "text": "Hello"}, {"startMs": 2500, "text": "World"}]
+
+
+def test_lyrics_lrclib_timed_beats_ytmusic_plain(make_client, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda t, a, d: {"synced": "[00:01.00] Sync", "plain": "Sync"})
+    body = make_client(FakeYTMusic()).get("/lyrics", params={"videoId": "ppppppppppp", "title": "T", "artist": "A", "duration": 200}).json()
+    assert body["source"] == "lrclib" and body["synced"] and body["lines"] == [{"startMs": 1000, "text": "Sync"}]
+
+
+def test_lyrics_plain_fallbacks_and_none(make_client, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda t, a, d: None)
+    body = make_client(FakeYTMusic()).get("/lyrics", params={"videoId": "ppppppppppp", "title": "T"}).json()
+    assert body == {"source": "ytmusic", "synced": False, "lines": [], "text": "Plain words\nMore words"}
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda t, a, d: {"synced": None, "plain": "From lrclib"})
+    body = make_client(FakeYTMusic()).get("/lyrics", params={"videoId": "nnnnnnnnnnn", "title": "T"}).json()
+    assert body["source"] == "lrclib" and body["text"] == "From lrclib"
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda t, a, d: None)
+    c = make_client(FakeYTMusic())
+    assert_error(c.get("/lyrics", params={"videoId": "zzzzzzzzzzz", "title": "T"}), 404, "no_lyrics")
+    assert_error(c.get("/lyrics", params={"videoId": "bad"}), 400, "invalid_video_id")
+
+
+def test_lyrics_are_cached(make_client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda t, a, d: calls.append(1) or {"synced": "[00:01.00] x", "plain": "x"})
+    c = make_client(FakeYTMusic())
+    for _ in range(3):
+        assert c.get("/lyrics", params={"videoId": "nnnnnnnnnnn", "title": "T"}).status_code == 200
+    assert len(calls) == 1

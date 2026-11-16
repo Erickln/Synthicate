@@ -43,3 +43,20 @@ class PlaylistBody(CamelModel):
     title: str
     songs: list[Song]
     total: int  # tracks in the playlist before filtering
+
+
+class AccountBody(CamelModel):
+    connected: bool
+    valid: bool  # false when the saved login has expired (reconnect with connect-ytmusic.sh)
+
+
+class LyricLineBody(CamelModel):
+    start_ms: int
+    text: str
+
+
+class LyricsBody(CamelModel):
+    source: str  # "ytmusic" | "lrclib"
+    synced: bool
+    lines: list[LyricLineBody] = []  # timed lyrics (synced)
+    text: str = ""  # plain lyrics (not synced)

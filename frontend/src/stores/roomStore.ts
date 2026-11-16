@@ -36,7 +36,7 @@ export interface RoomData {
   /** Last error code from the server, with its requestId, for actions waiting on a result. */
   lastError: { code: ErrorCode; requestId?: string } | null
   /** Host tab only: like state of the current song on the connected YouTube Music account. */
-  like: { videoId: string; liked: boolean; available: boolean } | null
+  like: { videoId: string; liked: boolean; available: boolean; expired?: boolean } | null
 }
 
 export const initialRoomData: RoomData = {

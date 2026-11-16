@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { t } from '../../i18n/en'
 import { clampSplit, loadSplit, saveSplit, splitFromPointer } from '../../lib/split'
+import { Tip } from './Tip'
 
 function useWide(minWidth: number): boolean {
   const query = `(min-width: ${minWidth}px)`
@@ -86,6 +87,7 @@ export function SplitPane({
       data-split={pct}
     >
       {left}
+      <Tip attach text={t.split.handle}>
       <div
         role="separator"
         aria-orientation="vertical"
@@ -93,7 +95,6 @@ export function SplitPane({
         aria-valuemax={75}
         aria-valuenow={Math.round(pct)}
         aria-label={t.split.handle}
-        title={t.split.handle}
         tabIndex={0}
         className={`group relative flex cursor-col-resize touch-none justify-center self-stretch outline-none ${alignStart ? 'min-h-[60vh]' : ''}`}
         onPointerDown={(e) => {
@@ -115,6 +116,7 @@ export function SplitPane({
       >
         <span className="my-6 w-1 rounded-full bg-white/10 transition group-hover:bg-accent/70 group-focus-visible:bg-accent/70 group-active:bg-accent" />
       </div>
+      </Tip>
       {right}
     </div>
   )

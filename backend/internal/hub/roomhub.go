@@ -44,6 +44,7 @@ type (
 		videoID   string
 		liked     bool
 		available bool
+		expired   bool
 		err       error // a failed like/unlike (reported to the host)
 		reqID     string
 	}
@@ -388,6 +389,18 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		rh.advance(false)
 		queueChanged, nowChanged = true, true
 
+	case TypeHostPlayNow:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if _, err := r.PlayNow(p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		r.SetPosition(0, now, false)
+		queueChanged, nowChanged = true, true
+
 	case TypeSongError:
 		var p SongErrorPayload
 		if !decode(&p) {
@@ -677,7 +690,10 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 	opts := rh.h.opts
 	now := opts.Now()
 	if res.forYou && res.err != nil {
-		if errorCode(res.err) == "not_connected" {
+		if code := errorCode(res.err); code == "not_connected" || code == "login_expired" {
+			if code == "login_expired" {
+				rh.log.Warn("YouTube Music login expired: autoplay uses song radio until ./scripts/connect-ytmusic.sh is run again")
+			}
 			rh.h.forYouOffUntil.Store(now.Add(opts.ForYouRetry).UnixNano())
 		} else {
 			rh.log.Warn("autoplay for-you failed; using song radio", "err", res.err)
@@ -782,7 +798,9 @@ func (rh *RoomHub) refreshLike() {
 		liked, err := acct.LikeStatus(ctx, vid)
 		res := cmdLike{videoID: vid, liked: liked, available: true}
 		if err != nil {
-			res.available = errorCode(err) != "not_connected"
+			code := errorCode(err)
+			res.expired = code == "login_expired"
+			res.available = code != "not_connected" && !res.expired
 			if res.available {
 				rh.log.Warn("like status failed", "err", err)
 			}
@@ -796,14 +814,19 @@ func (rh *RoomHub) handleLike(res cmdLike) {
 		return
 	}
 	if res.err != nil {
-		if errorCode(res.err) == "not_connected" {
+		switch errorCode(res.err) {
+		case "not_connected":
 			rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID}))
+			return
+		case "login_expired":
+			rh.log.Warn("YouTube Music login expired: likes and personal autoplay are off until ./scripts/connect-ytmusic.sh is run again")
+			rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Expired: true}))
 			return
 		}
 		rh.sendTo(rh.host, errorMsg(CodeLikeFailed, "couldn't update the like on YouTube Music", res.reqID))
 		return
 	}
-	rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Liked: res.liked, Available: res.available}))
+	rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Liked: res.liked, Available: res.available, Expired: res.expired}))
 }
 
 func (rh *RoomHub) broadcast(msg []byte) {

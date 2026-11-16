@@ -339,7 +339,19 @@ func (r *Room) playedBy(it *QueueItem) int {
 // A song that played (ended or skipped) becomes the radio seed. A failed song (embed error)
 // doesn't: its adder's played count is refunded. Either way it goes into RecentlyPlayed so
 // radio won't suggest it again.
-func (r *Room) Advance(currentFailed bool) *QueueItem {
+func (r *Room) Advance(currentFailed bool) *QueueItem { return r.advanceTo(currentFailed, "") }
+
+// PlayNow starts itemID right away (host "Play now"): the current song ends as if skipped and the
+// chosen song leaves the queue wherever it was (requests, autoplay or pinned).
+func (r *Room) PlayNow(itemID string) (*QueueItem, error) {
+	if r.indexByID(itemID) < 0 {
+		return nil, ruleErr(CodeItemNotFound, "that song is no longer in the queue")
+	}
+	return r.advanceTo(false, itemID), nil
+}
+
+// advanceTo ends the current song and starts the queue's first song, or itemID when given.
+func (r *Room) advanceTo(currentFailed bool, itemID string) *QueueItem {
 	prev := r.NowPlaying
 	if prev != nil {
 		if currentFailed {
@@ -356,8 +368,12 @@ func (r *Room) Advance(currentFailed bool) *QueueItem {
 	r.AutoplayHold = false // a new song starts: autoplay may top the queue up again
 	if len(r.Queue) > 0 {
 		r.SortQueue()
-		next := r.Queue[0]
-		r.Queue = slices.Delete(r.Queue, 0, 1)
+		idx := 0
+		if itemID != "" {
+			idx = max(0, r.indexByID(itemID))
+		}
+		next := r.Queue[idx]
+		r.Queue = slices.Delete(r.Queue, idx, idx+1)
 		next.Pinned, next.PinSlot = false, 0
 		r.NowPlaying = &next
 		// Pinned slots mean "N songs from now": everything moved up by one.

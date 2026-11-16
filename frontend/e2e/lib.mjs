@@ -151,9 +151,9 @@ export async function openPeople(page) {
 
 /** Closes the add-song drawer if open and drops focus from form controls, so shortcuts work. */
 export async function closeOverlays(page) {
-  if (await isOpen(page, 'add-song-drawer')) {
+  if (await isOpen(page, 'host-search-results')) {
     await page.keyboard.press('Escape')
-    await waitFor(async () => !(await isOpen(page, 'add-song-drawer')), 2000)
+    await waitFor(async () => !(await isOpen(page, 'host-search-results')), 2000)
   }
   await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
 }
