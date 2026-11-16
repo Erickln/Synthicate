@@ -57,6 +57,11 @@ CI (GitHub Actions) runs the Go, Python and frontend test suites on every push. 
 
 MIT, see [LICENSE](LICENSE).
 
+## Stopping, crashes and WSL
+- **Ctrl-C** (or closing the terminal) stops the party in a couple of seconds and keeps the public link for next time.
+- If a party was **force-stopped** (terminal killed, PC slept…), just run `./scripts/party.sh` again: it cleans up what was left running (its old backend and containers) before starting. It only stops if *another* app uses one of its ports, and then tells you which.
+- It works on **Windows (WSL2)** and on plain **Linux/macOS**. On WSL it checks that Windows can reach the party. WSL's `localhost` forwarding sometimes stops working (after sleep or a long uptime); then the script serves the Host page on WSL's own address (shown in the terminal) and tells you that `wsl --shutdown` in PowerShell brings `localhost` back. `PARTY_WSL_IP=1 ./scripts/party.sh` forces that mode.
+
 ## Autoplay from your own YouTube Music account
 By default autoplay plays YouTube Music's radio for the current song, so one guest's request steers the music. Connect your account once and autoplay follows **your** taste instead (your "Mixed for you" mixes and your liked songs):
 

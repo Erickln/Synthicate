@@ -24,7 +24,7 @@ dist/
 .DS_Store
 
 # party.sh logs
-.party/
+.party*/
 
 # Local-only secrets: YouTube Music login (connect-ytmusic.sh), party settings (co-host name)
 search-service/.auth/
