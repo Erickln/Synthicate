@@ -4,11 +4,13 @@ Internal only: called by the Go backend, never by browsers.
 """
 
 import asyncio
+import copy
 import json
 import logging
 import os
 import random
 import re
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -54,8 +56,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    app.state.ytm = YTMusic(language=settings.ytm_language)
-    app.state.ytm_auth = load_account(settings)
+    app.state.ytm = remember_web_client(YTMusic(language=settings.ytm_language))
+    app.state.ytm_auth = remember_web_client(load_account(settings))
+    # Timed lyrics need ytmusicapi's `as_mobile()`, which rewrites the client's context in place and
+    # is not thread-safe: two lookups at once can leave a client stuck in mobile mode, and then
+    # every search on it comes back empty. Lyrics get their own client so search never shares it
+    # (anonymous: lyrics aren't personal, and a signed-in client gets HTTP 400 in mobile mode).
+    app.state.lyrics_ytm = remember_web_client(YTMusic(language=settings.ytm_language))
     logger.info(
         "search service started (language=%s, account=%s)",
         settings.ytm_language,
@@ -129,16 +136,53 @@ async def handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
     return error_response(500, "internal_error", "internal server error")
 
 
+_WEB_CLIENT_ATTR = "_synthicate_web_client"
+
+
+def _client_ctx(ytm: Any) -> dict | None:
+    ctx = getattr(ytm, "context", None)
+    try:
+        client = ctx["context"]["client"]  # type: ignore[index]
+    except (TypeError, KeyError):
+        return None
+    return client if isinstance(client, dict) else None
+
+
+def remember_web_client(ytm: YTMusic | None) -> YTMusic | None:
+    """Save the client's normal (web) context so `ensure_web_client` can put it back."""
+    client = _client_ctx(ytm)
+    if client is not None:
+        setattr(ytm, _WEB_CLIENT_ATTR, copy.deepcopy(client))
+    return ytm
+
+
+def ensure_web_client(ytm: YTMusic | None, name: str = "client") -> YTMusic | None:
+    """Safety net: if anything left the client in another mode (e.g. ytmusicapi's mobile mode),
+    restore its web context. Searches on a mobile-mode client silently return nothing."""
+    saved = getattr(ytm, _WEB_CLIENT_ATTR, None)
+    client = _client_ctx(ytm)
+    if saved is None or client is None or client == saved:
+        return ytm
+    logger.warning("%s was left in %s mode: restoring the web client", name, client.get("clientName"))
+    ytm.context["context"]["client"] = copy.deepcopy(saved)  # type: ignore[union-attr]
+    return ytm
+
+
 def get_ytm(request: Request) -> YTMusic:
-    return request.app.state.ytm
+    return ensure_web_client(request.app.state.ytm, "search client")  # type: ignore[return-value]
 
 
 def get_ytm_auth(request: Request) -> YTMusic | None:
-    return getattr(request.app.state, "ytm_auth", None)
+    return ensure_web_client(getattr(request.app.state, "ytm_auth", None), "account client")
+
+
+def get_lyrics_ytm(request: Request) -> YTMusic:
+    return ensure_web_client(request.app.state.lyrics_ytm, "lyrics client")  # type: ignore[return-value]
 
 
 YTMDep = Annotated[YTMusic, Depends(get_ytm)]
 YTMAuthDep = Annotated[YTMusic | None, Depends(get_ytm_auth)]
+LyricsYTMDep = Annotated[YTMusic, Depends(get_lyrics_ytm)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
@@ -571,14 +615,29 @@ def _field(obj: Any, name: str) -> Any:
     return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
-async def _ytmusic_lyrics(ytm: YTMusic, auth: YTMusic | None, vid: str, settings: Settings) -> tuple[list[dict], str]:
-    """(timed lines, plain text) from YouTube Music; either may be empty."""
+# Only one timed-lyrics call (mobile mode) at a time, and only on the dedicated lyrics client.
+_mobile_lock = threading.Lock()
+
+
+def _timed_lyrics(client: YTMusic, browse: str) -> Any:
+    with _mobile_lock:
+        try:
+            return client.get_lyrics(browse, timestamps=True)
+        finally:
+            ensure_web_client(client, "lyrics client")
+
+
+async def _ytmusic_lyrics(
+    ytm: YTMusic, auth: YTMusic | None, lyr_ytm: YTMusic, vid: str, settings: Settings
+) -> tuple[list[dict], str]:
+    """(timed lines, plain text) from YouTube Music; either may be empty. The lyrics id comes from
+    the normal clients; the mobile-mode lyrics call runs on the dedicated lyrics client."""
     try:
         wp = await call_preferring_account(auth, ytm, lambda y: y.get_watch_playlist(videoId=vid, limit=1), settings, "lyrics id")
         browse = wp.get("lyrics") if isinstance(wp, dict) else None
         if not browse:
             return [], ""
-        raw = await call_preferring_account(auth, ytm, lambda y: y.get_lyrics(browse, timestamps=True), settings, "lyrics")
+        raw = await call_upstream(lambda: _timed_lyrics(lyr_ytm, browse), settings, "lyrics")
     except ApiError:
         return [], ""
     if not raw:
@@ -594,6 +653,7 @@ async def _ytmusic_lyrics(ytm: YTMusic, auth: YTMusic | None, vid: str, settings
 async def lyrics(
     ytm: YTMDep,
     auth: YTMAuthDep,
+    lyr_ytm: LyricsYTMDep,
     settings: SettingsDep,
     video_id: Annotated[str, Query(alias="videoId")] = "",
     title: Annotated[str, Query(max_length=300)] = "",
@@ -606,15 +666,30 @@ async def lyrics(
         raise ApiError(400, "invalid_video_id", "query parameter 'videoId' must be an 11-character YouTube ID")
     cached, body = _lyrics_get(vid)
     if not cached:
-        body = await _find_lyrics(ytm, auth, vid, title, artist, duration, settings)
-        _lyrics_put(vid, body)
+        # Everyone opens the lyrics when a song starts: share one lookup per song.
+        task = _lyrics_inflight.get(vid)
+        if task is None:
+            task = asyncio.create_task(_find_lyrics(ytm, auth, lyr_ytm, vid, title, artist, duration, settings))
+            _lyrics_inflight[vid] = task
+            task.add_done_callback(lambda t, v=vid: _lyrics_done(v, t))
+        body = await asyncio.shield(task)
     if body is None:
         raise ApiError(404, "no_lyrics", "No lyrics available for this song")
     return body
 
 
-async def _find_lyrics(ytm, auth, vid, title, artist, duration, settings) -> LyricsBody | None:
-    yt_lines, yt_plain = await _ytmusic_lyrics(ytm, auth, vid, settings)
+_lyrics_inflight: "dict[str, asyncio.Task[LyricsBody | None]]" = {}
+
+
+def _lyrics_done(vid: str, task: "asyncio.Task[LyricsBody | None]") -> None:
+    if _lyrics_inflight.get(vid) is task:
+        del _lyrics_inflight[vid]
+    if not task.cancelled() and task.exception() is None:
+        _lyrics_put(vid, task.result())
+
+
+async def _find_lyrics(ytm, auth, lyr_ytm, vid, title, artist, duration, settings) -> LyricsBody | None:
+    yt_lines, yt_plain = await _ytmusic_lyrics(ytm, auth, lyr_ytm, vid, settings)
     if yt_lines:
         return LyricsBody(source="ytmusic", synced=True, lines=[LyricLineBody(**x) for x in yt_lines])
     lrc = None

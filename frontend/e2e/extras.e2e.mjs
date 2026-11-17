@@ -115,6 +115,24 @@ try {
   await carla.click('[data-testid=lyrics-toggle]')
   check((await carla.locator('[data-testid=lyrics-panel]').count()) === 0, 'the Lyrics button hides the panel')
 
+  // 5b2. Regression: lyrics opened on several screens at once used to leave the search client stuck
+  // in YouTube Music's mobile mode, and every search then said "No songs found".
+  const lyricsPages = [host, carla, dan]
+  await Promise.all(lyricsPages.map((p) => p.click('[data-testid=lyrics-toggle]')))
+  await waitFor(async () => {
+    const states = await Promise.all(lyricsPages.map((p) => p.getAttribute('[data-testid=lyrics-panel]', 'data-status').catch(() => 'loading')))
+    return states.every((s) => s !== 'loading')
+  }, 30000)
+  const found = []
+  for (const q of ['daft punk', 'queen bohemian rhapsody', 'bad bunny']) {
+    await dan.fill('[data-testid=search-input]', q)
+    await waitFor(async () => (await dan.getAttribute('[data-testid=search-results]', 'data-status').catch(() => null)) === 'done', 20000)
+    found.push(await dan.locator('[data-testid=search-result]').count())
+  }
+  await dan.click('[data-testid=search-clear]')
+  check(found.every((n) => n > 0), 'search still finds songs after lyrics open on three screens at once', found.join(', '))
+  await Promise.all(lyricsPages.map((p) => p.click('[data-testid=lyrics-toggle]')))
+
   // 5c. Host: title on the left, artist + tags on the right; hover details on the resize wall.
   const titleBox = await host.locator('[data-testid=now-title]').boundingBox()
   const metaBox = await host.locator('[data-testid=hero-meta]').boundingBox()

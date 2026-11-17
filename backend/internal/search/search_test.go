@@ -98,6 +98,28 @@ func TestSearchErrorsNotCached(t *testing.T) {
 	}
 }
 
+func TestSearchEmptyResultsNotCached(t *testing.T) {
+	var empty atomic.Bool
+	empty.Store(true)
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		if empty.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		okHandler(w, r)
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+
+	if songs, err := c.Search(context.Background(), "x"); err != nil || len(songs) != 0 {
+		t.Fatalf("songs=%+v err=%v", songs, err)
+	}
+	empty.Store(false)
+	if songs, err := c.Search(context.Background(), "x"); err != nil || len(songs) != 1 {
+		t.Fatalf("after recovery: songs=%+v err=%v, want 1 song (empty answer must not be cached)", songs, err)
+	}
+}
+
 func TestSearchValidatesLocally(t *testing.T) {
 	f := newFake(t, okHandler)
 	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))

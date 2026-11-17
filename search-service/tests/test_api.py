@@ -5,7 +5,17 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
 import app.main as main_mod
-from app.main import app, clean_auth_headers, get_ytm, get_ytm_auth, home_mix_ids, home_picks
+from app.main import (
+    app,
+    clean_auth_headers,
+    ensure_web_client,
+    get_lyrics_ytm,
+    get_ytm,
+    get_ytm_auth,
+    home_mix_ids,
+    home_picks,
+    remember_web_client,
+)
 
 SEARCH_RESULTS = [
     {
@@ -171,9 +181,16 @@ class FakeYTMusic:
 
 @pytest.fixture
 def make_client():
-    def _make(fake: FakeYTMusic, timeout: float = 2.0, account: FakeYTMusic | None = None) -> TestClient:
+    def _make(
+        fake: FakeYTMusic,
+        timeout: float = 2.0,
+        account: FakeYTMusic | None = None,
+        lyrics: FakeYTMusic | None = None,
+    ) -> TestClient:
         app.dependency_overrides[get_ytm] = lambda: fake
         app.dependency_overrides[get_ytm_auth] = lambda: account
+        app.dependency_overrides[get_lyrics_ytm] = lambda: lyrics or fake
+        main_mod._lyrics_inflight.clear()
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
         main_mod._home_cache.update(at=0.0, mixes=[], seeds=[])
         main_mod._pool_cache.update(at=0.0, pool=[])
@@ -552,3 +569,103 @@ def test_foryou_keeps_the_last_known_music_when_the_login_dies(make_client):
     account.fail = True  # ...but the login no longer works
     resp = c.get("/foryou", params={"limit": 20})
     assert resp.status_code == 200 and {s["videoId"] for s in resp.json()} <= first and resp.json()
+
+
+# --- The search clients must never get stuck in ytmusicapi's mobile mode ----------------------
+# Timed lyrics use `as_mobile()`, which rewrites the client's context in place and is not
+# thread-safe. Two lookups at once used to leave the shared client in mobile mode, and from then
+# on every search returned nothing ("No songs found").
+
+
+def _stuck_in_mobile(yt):
+    """Reproduce the race: two overlapping as_mobile() blocks on one client."""
+    first, second = yt.as_mobile(), yt.as_mobile()
+    first.__enter__()
+    second.__enter__()  # saves the *mobile* context as "the original"
+    first.__exit__(None, None, None)
+    second.__exit__(None, None, None)  # "restores" mobile mode
+
+
+def test_overlapping_mobile_calls_stick_and_the_guard_restores_web():
+    from ytmusicapi import YTMusic
+
+    yt = remember_web_client(YTMusic(language="en"))
+    web = dict(yt.context["context"]["client"])
+    _stuck_in_mobile(yt)
+    assert yt.context["context"]["client"]["clientName"] == "ANDROID_MUSIC"  # the bug
+    assert ensure_web_client(yt) is yt
+    assert yt.context["context"]["client"] == web
+    assert ensure_web_client(None) is None and ensure_web_client(FakeYTMusic()) is not None
+
+
+def test_search_heals_a_client_left_in_mobile_mode(make_client):
+    from ytmusicapi import YTMusic
+
+    class WebOnly(YTMusic):  # like YouTube Music: a mobile-mode search has no usable results
+        def search(self, query, filter=None, limit=20, ignore_spelling=False):
+            return SEARCH_RESULTS if self.context["context"]["client"]["clientName"] == "WEB_REMIX" else []
+
+    yt = remember_web_client(WebOnly(language="en"))
+    _stuck_in_mobile(yt)
+    c = make_client(FakeYTMusic())
+    del app.dependency_overrides[get_ytm]  # use the real getter, with its guard
+    app.state.ytm = yt
+    try:
+        ids = [s["videoId"] for s in c.get("/search", params={"q": "get lucky"}).json()]
+        assert "aaaaaaaaaaa" in ids
+        assert yt.context["context"]["client"]["clientName"] == "WEB_REMIX"
+    finally:
+        del app.state.ytm
+
+
+def test_timed_lyrics_run_on_the_lyrics_client_only(make_client, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda *a, **k: None)
+    search, account, lyr = FakeYTMusic(), FakeYTMusic(), FakeYTMusic()
+    c = make_client(search, account=account, lyrics=lyr)
+    assert c.get("/lyrics", params={"videoId": "tttttttttt1", "title": "T"}).json()["synced"] is True
+    assert not [x for x in search.calls + account.calls if x[0] == "lyrics"]
+    assert ("lyrics", "MPLYt_timed", True) in lyr.calls
+
+
+def test_timed_lyrics_calls_never_overlap():
+    import threading
+
+    active, peak, lock = [0], [0], threading.Lock()
+
+    class Slow(FakeYTMusic):
+        def get_lyrics(self, browseId, timestamps=False):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            return None
+
+    clients = [Slow(), Slow()]
+    threads = [threading.Thread(target=main_mod._timed_lyrics, args=(clients[i % 2], "MPLYt_timed")) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 1
+
+
+def test_simultaneous_lyrics_requests_share_one_lookup(make_client, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    monkeypatch.setattr(main_mod, "fetch_lrclib", lambda *a, **k: None)
+    fake = FakeYTMusic(delay=0.2)
+    make_client(fake)
+
+    async def burst():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return await asyncio.gather(*[client.get("/lyrics", params={"videoId": "tttttttttt1"}) for _ in range(5)])
+
+    responses = asyncio.run(burst())
+    assert [r.status_code for r in responses] == [200] * 5
+    assert len([x for x in fake.calls if x[0] == "lyrics"]) == 1
+    assert not main_mod._lyrics_inflight

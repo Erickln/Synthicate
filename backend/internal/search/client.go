@@ -94,7 +94,11 @@ func (c *Client) Search(ctx context.Context, q string) ([]room.Song, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.cache.Set(key, songs)
+	// Never remember "nothing found": an empty answer can be a hiccup upstream, and caching it
+	// would show "No songs found" for that query until the entry expires.
+	if len(songs) > 0 {
+		c.cache.Set(key, songs)
+	}
 	c.catalog.Record(songs)
 	return songs, nil
 }
