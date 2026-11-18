@@ -5,6 +5,7 @@ import type { SearchResult } from '../../hooks/useSongSearch'
 import type { QueueItem, Song } from '../../types/ws'
 import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
+import { Art } from '../ui/Art'
 import { ArtistLink, SongLink } from '../ui/SongLink'
 
 export function SearchBar({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
@@ -74,11 +75,7 @@ export function SearchResults({ search, queue, nowPlaying, locked, pending, song
       <ul className={`flex flex-col gap-2 ${search.status === 'loading' ? 'opacity-50' : ''}`}>
         {search.results.map((song) => (
           <li key={song.videoId} className="flex items-center gap-3 rounded-2xl bg-surface p-2.5" data-testid="search-result" data-title={song.title} data-kind={song.kind}>
-            {song.thumbnail ? (
-              <img src={song.thumbnail} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" loading="lazy" />
-            ) : (
-              <div className="h-12 w-12 shrink-0 rounded-xl bg-surface-2" />
-            )}
+            <Art src={song.thumbnail} videoId={song.videoId} className="h-12 w-12 shrink-0 rounded-xl object-cover" />
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 truncate font-semibold">
                 <SongLink song={song} className="truncate" />

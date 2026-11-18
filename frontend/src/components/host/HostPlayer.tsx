@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import YouTube, { type YouTubeEvent } from 'react-youtube'
+import type { YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
+import { shouldStartNext, transitionFade } from '../../lib/crossfade'
 import { PlayerState, queueKey, reactToState, shouldKickOff } from '../../lib/playback'
 import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, type Timeline } from '../../lib/sync'
 import type { SendFn } from '../../hooks/useRoomConnection'
 import type { QueueItem } from '../../types/ws'
-import { makeSafe, PLAYER_OPTS, type RawPlayer, type SafePlayer, iframeAlive } from '../player'
+import { DeckView } from '../DeckView'
+import { useDecks } from '../useDecks'
+import type { SafePlayer } from '../player'
 
 export interface HostPlayerHandle {
   pause(): void
@@ -27,7 +30,12 @@ interface Props {
   queue: QueueItem[]
   timeline: Timeline
   volume: VolumeState
+  /** This screen's crossfade in seconds (0 = Off). */
+  crossfade?: number
 }
+
+/** How often the host checks whether it's time to start the next song (crossfade). */
+const EARLY_CHECK_MS = 250
 
 /**
  * The Host player is the party's master timeline: it starts on its own, reports its position
@@ -35,9 +43,7 @@ interface Props {
  * Browsers may block sound until the first click: then it keeps playing muted (so the timeline
  * runs) and shows a "Click anywhere for sound" banner. It never stays silently muted.
  */
-export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: Props) {
-  const [player, setPlayer] = useState<SafePlayer | null>(null)
-  const playerRef = useRef<SafePlayer | null>(null)
+export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume, crossfade = 0 }: Props) {
   const [soundBlocked, setSoundBlocked] = useState(false)
   const soundBlockedRef = useRef(false)
 
@@ -46,17 +52,36 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
   const lastKickRef = useRef<string | null>(null)
   const soundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const live = useRef({ send, timeline, volume })
-  useEffect(() => {
-    live.current = { send, timeline, volume }
-  }, [send, timeline, volume])
+  // A song was just loaded and hasn't started yet (see reactToState).
+  const startingRef = useRef(false)
+  // The song we asked to end early (crossfade): its change is "on time", so it gets the full fade.
+  const earlyPopRef = useRef<string | null>(null)
 
-  const applyVolume = useCallback((p: SafePlayer) => {
+  const live = useRef({ send, timeline, volume, queue, crossfade })
+  useEffect(() => {
+    live.current = { send, timeline, volume, queue, crossfade }
+  }, [send, timeline, volume, queue, crossfade])
+
+  // This device's volume at a gain (crossfade ramps). Stays muted while sound is blocked.
+  const applyGain = useCallback((p: SafePlayer, gain: number) => {
     const v = live.current.volume
-    p.setVolume(v.level)
-    if (isSilent(v)) p.mute() // slider at 0 counts as muted (see isSilent)
+    if (soundBlockedRef.current) return p.mute()
+    p.setVolume(Math.round(v.level * gain))
+    if (isSilent(v) || gain <= 0) p.mute() // slider at 0 counts as muted (see isSilent)
     else p.unMute()
   }, [])
+  const playerRef = useRef<SafePlayer | null>(null)
+  const decks = useDecks({
+    playerRef,
+    enabled: crossfade > 0,
+    applyGain,
+    onActiveReady: useCallback(() => {
+      loadedRef.current = null // a fresh player has nothing loaded
+    }, []),
+  })
+  const { player } = decks
+  const gainOf = decks.gain
+  const applyVolume = useCallback((p: SafePlayer) => applyGain(p, p === playerRef.current ? gainOf() : 1), [applyGain, gainOf])
 
   const report = useCallback((state: 'playing' | 'paused') => {
     const p = playerRef.current
@@ -107,26 +132,60 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
     }
   }, [soundBlocked, applyVolume])
 
-  // Follow now_playing. A refresh mid-song resumes at the server's position.
+  // Follow now_playing. A refresh mid-song resumes at the server's position. With crossfade on,
+  // a song that is still playing hands over to the other deck and fades out (see useDecks.ts).
+  const { crossfade: startCrossfade, cut } = decks
   useEffect(() => {
     if (!player) return
     if (!nowPlaying) {
+      cut()
       if (loadedRef.current) player.stop()
       loadedRef.current = null
       return
     }
     if (loadedRef.current === nowPlaying.id) return
-    loadedRef.current = nowPlaying.id
+    const prevId = loadedRef.current
     const tl = live.current.timeline
+    let target = player
+    if (prevId && !tl.paused && !soundBlockedRef.current && lastStateRef.current === PlayerState.Playing) {
+      const remaining = Number(player.raw.getDuration?.() ?? 0) - player.currentTime()
+      const fade = transitionFade(live.current.crossfade, remaining, earlyPopRef.current === prevId)
+      const next = fade > 0 ? startCrossfade(fade * 1000) : null
+      if (next) {
+        target = next
+        lastStateRef.current = PlayerState.Unstarted // the outgoing deck's state no longer applies
+      }
+    }
+    if (target === player) cut()
+    loadedRef.current = nowPlaying.id
     const start = expectedPositionMs(tl) / 1000
-    if (!soundBlockedRef.current) applyVolume(player)
+    if (!soundBlockedRef.current) applyVolume(target)
     if (tl.paused) {
-      player.cue(nowPlaying.song.videoId, start)
+      target.cue(nowPlaying.song.videoId, start)
     } else {
-      player.load(nowPlaying.song.videoId, start)
+      startingRef.current = true
+      target.load(nowPlaying.song.videoId, start)
       scheduleSoundCheck()
     }
-  }, [player, nowPlaying, applyVolume, scheduleSoundCheck])
+  }, [player, nowPlaying, applyVolume, scheduleSoundCheck, startCrossfade, cut])
+
+  // Crossfade: ask for the next song `crossfade` seconds before this one ends (only when one is
+  // waiting: with an empty queue the song plays to its end).
+  useEffect(() => {
+    if (!player || crossfade <= 0) return
+    const id = setInterval(() => {
+      const p = playerRef.current
+      const itemId = loadedRef.current
+      const l = live.current
+      if (!p || !itemId || l.timeline.paused || l.queue.length === 0 || earlyPopRef.current === itemId) return
+      if (lastStateRef.current !== PlayerState.Playing) return
+      if (shouldStartNext(l.crossfade, Number(p.raw.getDuration?.() ?? 0), p.currentTime())) {
+        earlyPopRef.current = itemId
+        l.send('host_pop_next', { currentItemId: itemId })
+      }
+    }, EARLY_CHECK_MS)
+    return () => clearInterval(id)
+  }, [player, crossfade])
 
   // Follow the server's timeline when it was changed by someone else (a moderator paused/resumed,
   // anyone restarted the song). The host's own reports already match, so this doesn't loop.
@@ -191,22 +250,15 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
       lastState: () => lastStateRef.current,
       currentTime: () => player.currentTime(),
       muted: () => player.isMuted(),
+      volume: () => Number(player.raw.getVolume?.() ?? -1),
+      remaining: () => Number(player.raw.getDuration?.() ?? 0) - player.currentTime(),
     }
     return () => {
       delete w.__synHost
     }
   }, [player])
 
-  function onReady(e: YouTubeEvent) {
-    const raw = e.target as unknown as RawPlayer
-    if (!iframeAlive(raw)) return // stale instance from a StrictMode double mount
-    const safe = makeSafe(raw)
-    playerRef.current = safe
-    loadedRef.current = null // a fresh player has nothing loaded
-    setPlayer(safe)
-  }
-
-  const isCurrent = (e: YouTubeEvent<number>) => playerRef.current?.raw === (e.target as unknown)
+  const isCurrent = decks.isCurrent
 
   function onStateChange(e: YouTubeEvent<number>) {
     if (!isCurrent(e)) return
@@ -214,7 +266,12 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
     // YouTube re-applies its own remembered volume when a video loads: re-apply ours on every start
     // (unless sound is blocked and we're intentionally playing muted until the first click).
     if (e.data === PlayerState.Playing && playerRef.current && !soundBlockedRef.current) applyVolume(playerRef.current)
-    switch (reactToState(e.data)) {
+    const starting = startingRef.current
+    if (e.data === PlayerState.Playing) {
+      startingRef.current = false
+      decks.activePlaying() // a pending crossfade starts now
+    }
+    switch (reactToState(e.data, starting)) {
       case 'pop_next':
         live.current.send('host_pop_next', { currentItemId: loadedRef.current ?? '' })
         break
@@ -235,8 +292,14 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume }: P
 
   return (
     <>
-      <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl shadow-black/50" data-testid="player" data-sound-blocked={soundBlocked}>
-        <YouTube className="yt-fill" opts={PLAYER_OPTS} onReady={onReady} onStateChange={onStateChange} onError={onError} />
+      <div
+        className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl shadow-black/50"
+        data-testid="player"
+        data-sound-blocked={soundBlocked}
+        data-fading={decks.fading}
+        data-crossfade={crossfade}
+      >
+        <DeckView view={decks.view} onStateChange={onStateChange} onError={onError} />
         {!nowPlaying && (
           <div className="absolute inset-0 flex items-center justify-center bg-surface text-2xl text-muted">{t.host.nothingPlaying}</div>
         )}

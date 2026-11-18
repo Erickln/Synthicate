@@ -25,8 +25,10 @@ var AllowedSongLimits = []int{0, 1, 2, 3, 5, 10}
 
 const (
 	RecentlyPlayedMax = 50
-	MaxSongSeconds    = 600
-	maxSongText       = 200
+	// HistoryMax: how many played songs the "Played" list keeps.
+	HistoryMax     = 50
+	MaxSongSeconds = 600
+	maxSongText    = 200
 )
 
 // Rule error codes, shared with the WebSocket protocol.
@@ -360,6 +362,7 @@ func (r *Room) advanceTo(currentFailed bool, itemID string) *QueueItem {
 			}
 		} else {
 			r.LastPlayedVideoID = prev.Song.VideoID
+			r.pushHistory(prev)
 		}
 		r.pushRecent(prev.Song.VideoID)
 	}
@@ -391,6 +394,56 @@ func (r *Room) advanceTo(currentFailed bool, itemID string) *QueueItem {
 		}
 	}
 	return prev
+}
+
+// pushHistory adds a song that played (ended or skipped) to the "Played" list. PositionAt is when
+// it started (the timeline is reset to 0 when a song starts).
+func (r *Room) pushHistory(it *QueueItem) {
+	p := Played{ItemID: it.ID, Song: it.Song, IsAutoplay: it.IsAutoplay, ByHost: it.ByHost, Imported: it.Imported, PlayedAt: it.AddedAt}
+	if !r.PositionAt.IsZero() {
+		p.PlayedAt = r.PositionAt.Add(-time.Duration(r.PositionMs) * time.Millisecond)
+	}
+	if it.AddedBy != nil {
+		g := *it.AddedBy
+		p.AddedBy = &g
+	}
+	r.History = append(r.History, p)
+	if over := len(r.History) - HistoryMax; over > 0 {
+		r.History = slices.Clone(r.History[over:])
+	}
+}
+
+// PlayedSong is a song from the "Played" list (the server's own metadata), for "Add again".
+func (r *Room) PlayedSong(videoID string) (Song, bool) {
+	for i := len(r.History) - 1; i >= 0; i-- {
+		if r.History[i].Song.VideoID == videoID {
+			return r.History[i].Song, true
+		}
+	}
+	return Song{}, false
+}
+
+// PlaySong starts a song from the "Played" list right away (host): it becomes a Host pick, or the
+// queued copy plays when it's already waiting. The current song ends as if skipped.
+func (r *Room) PlaySong(a Actor, videoID string, now time.Time, newID func() string) error {
+	s, ok := r.PlayedSong(videoID)
+	if !ok {
+		return ruleErr(CodeItemNotFound, "that song isn't in the Played list")
+	}
+	if r.NowPlaying != nil && r.NowPlaying.Song.VideoID == videoID {
+		return ruleErr(CodeAlreadyPlaying, "that song is playing right now")
+	}
+	if r.indexByVideo(videoID) < 0 {
+		if err := r.AddSong(a, s, now, newID); err != nil {
+			return err
+		}
+	}
+	i := r.indexByVideo(videoID)
+	if i < 0 {
+		return ruleErr(CodeItemNotFound, "that song is no longer in the queue")
+	}
+	_, err := r.PlayNow(r.Queue[i].ID)
+	return err
 }
 
 func (r *Room) pushRecent(videoID string) {

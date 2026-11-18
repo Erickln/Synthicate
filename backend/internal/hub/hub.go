@@ -199,6 +199,9 @@ func normalize(rm *room.Room) {
 	if rm.RecentlyPlayed == nil {
 		rm.RecentlyPlayed = []string{}
 	}
+	if rm.History == nil {
+		rm.History = []room.Played{}
+	}
 	if rm.PlayedCounts == nil {
 		rm.PlayedCounts = map[string]int{}
 	}

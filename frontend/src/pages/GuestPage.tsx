@@ -10,15 +10,17 @@ import { ListenPlayer } from '../components/guest/ListenPlayer'
 import { PeoplePanel } from '../components/PeopleList'
 import { NowPlayingInfo } from '../components/ui/Hero'
 import { Backdrop } from '../components/ui/overlay'
+import { PlayedList } from '../components/ui/PlayedList'
 import { QueueList } from '../components/guest/QueueList'
 import { SearchBar, SearchResults } from '../components/guest/SearchPanel'
-import { VolumeControl } from '../components/media'
+import { CrossfadeControl, VolumeControl } from '../components/media'
 import { useActiveSession } from '../hooks/useActiveSession'
+import { useCrossfade } from '../hooks/useCrossfade'
 import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { useSongSearch } from '../hooks/useSongSearch'
 import { t } from '../i18n/en'
-import { myPendingCount, powersOf, protectedIds } from '../lib/guest'
+import { addBlockReason, myPendingCount, powersOf, protectedIds } from '../lib/guest'
 import { getNickname, hasChosenNickname, setNickname } from '../lib/identity'
 import { useRoomStore } from '../stores/roomStore'
 import type { EndReason, QueueItem, Song } from '../types/ws'
@@ -83,7 +85,7 @@ function GuestRoom({
 }) {
   // Changing the nickname reconnects (it's part of join_room) and applies to future songs.
   const send = useRoomConnection(code, { nickname })
-  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
+  const { status, queue, nowPlaying, history, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
     useRoomStore()
   const powers = powersOf(role)
   const isCohost = role === 'cohost'
@@ -93,6 +95,7 @@ function GuestRoom({
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Record<string, Pending>>({})
   const [volume, setVolume] = useLocalVolume()
+  const [crossfade, setCrossfade] = useCrossfade()
   const search = useSongSearch(query)
   const mine = myPendingCount(queue)
   const atLimit = !isMod && songLimit > 0 && mine >= songLimit
@@ -133,7 +136,7 @@ function GuestRoom({
 
   return (
     <div className="min-h-full pb-[env(safe-area-inset-bottom)]" data-testid="guest-page" data-room={code}>
-      <Backdrop art={nowPlaying?.song.thumbnail} />
+      <Backdrop art={nowPlaying?.song.thumbnail} videoId={nowPlaying?.song.videoId} />
       <GuestHeader status={status} nickname={nickname} onRename={() => setRenaming(true)} />
 
       <SplitPane
@@ -150,7 +153,7 @@ function GuestRoom({
 
           {/* Every guest listens on their own device (the volume slider / mute silence it). */}
           <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card">
-            <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
+            <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} crossfade={crossfade} />
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
               <NowPlayingInfo
                 item={nowPlaying}
@@ -160,7 +163,10 @@ function GuestRoom({
                 titleTestid="guest-now-title"
               />
             </div>
-            <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
+            <div className="flex items-center gap-2">
+              <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
+              <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipGuest} />
+            </div>
           </section>
 
           {isMod && (
@@ -220,6 +226,15 @@ function GuestRoom({
           data-testid="guest-right"
         >
           <LyricsDock />
+          <PlayedList
+            history={history}
+            queue={queue}
+            nowPlaying={nowPlaying}
+            onAdd={add}
+            onPlayNow={isCohost ? (song) => send('host_play_song', { videoId: song.videoId }) : undefined}
+            blocked={isMod ? null : addBlockReason(locked, mine, songLimit)}
+            isPending={isPending}
+          />
           <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
           <PeoplePanel
             users={roster}

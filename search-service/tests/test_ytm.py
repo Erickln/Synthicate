@@ -43,6 +43,13 @@ def test_pick_thumbnail_upscales_google_urls():
     assert pick_thumbnail([{"url": "https://i.ytimg.com/vi/x/hq.jpg=w120-h120", "width": 120}]).endswith("w120-h120")
 
 
+def test_pick_thumbnail_drops_expiring_ytimg_signatures():
+    signed = "https://i.ytimg.com/vi/yydNF8tuVmU/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3nf5PKD"
+    assert pick_thumbnail([{"url": signed, "width": 400}]) == "https://i.ytimg.com/vi/yydNF8tuVmU/hqdefault.jpg"
+    assert pick_thumbnail([{"url": "https://i9.ytimg.com/vi_webp/yydNF8tuVmU/mqdefault.webp?x=1", "width": 1}]) == "https://i.ytimg.com/vi/yydNF8tuVmU/hqdefault.jpg"
+    assert pick_thumbnail([{"url": "https://lh3.googleusercontent.com/a=w60-h60", "width": 60}]) == "https://lh3.googleusercontent.com/a=w544-h544"
+
+
 def test_join_artists():
     assert join_artists([{"name": "Daft Punk"}, {"name": "Pharrell Williams"}]) == "Daft Punk, Pharrell Williams"
     assert join_artists([{"id": "x"}]) == ""

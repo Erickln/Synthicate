@@ -53,8 +53,28 @@ try {
   check(player && player.width >= 480, 'host 1050×900: player is a good size', JSON.stringify(player))
   check((await host.locator('[data-testid=queue-item][data-dim=true]').count()) > 0, 'autoplay rows are dimmed at 0 votes')
   await host.screenshot({ path: join(OUT, 'layout-host-1050.png') })
+  const cf = await box(host, 'crossfade-control')
+  const slider = await host.locator('[data-testid=volume-slider]').boundingBox()
+  check(cf && slider && slider.width >= 120 && cf.x + cf.width <= (hero?.x ?? 0) + (hero?.width ?? 0) + 1, 'host 1050×900: the crossfade control fits next to the volume', JSON.stringify({ cf, slider }))
 
-  const qOpen = queue?.height ?? 0
+  // One song played: the Played strip appears above the queue; opened, everything still fits.
+  const firstTitle = await host.locator('[data-testid=now-title]').textContent()
+  await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 1, 15000)
+  const dur = await host.evaluate(() => window.__synHost?.seekNearEnd(2))
+  const changed = await waitFor(async () => (await host.locator('[data-testid=now-title]').textContent()) !== firstTitle, 25000)
+  if (!changed) console.log('    debug: song did not change', JSON.stringify({ dur, state: await host.evaluate(() => window.__synHost?.lastState()), left: await host.evaluate(() => window.__synHost?.remaining()) }))
+  await unlockHostSound(host)
+  check(await waitFor(async () => (await host.locator('[data-testid=played-list]').count()) === 1, 8000), 'host: the Played strip appears once a song played')
+  await host.click('[data-testid=played-toggle]')
+  await sleep(400)
+  const pl = await box(host, 'played-list')
+  const q2 = await box(host, 'sortable-queue')
+  const p2 = await box(host, 'people-panel')
+  check(pl && q2 && below(q2, pl) && q2.height >= 150 && p2 && p2.y + p2.height <= 900 && (await noHScroll(host)), 'host 1050×900: Played open above the queue, queue still usable, nothing off-screen', JSON.stringify({ pl, q2, p2 }))
+  await host.screenshot({ path: join(OUT, 'layout-host-1050-played.png') })
+  await host.click('[data-testid=played-toggle]') // collapsed again for the people-list checks
+
+  const qOpen = (await box(host, "sortable-queue"))?.height ?? 0 // now with the (collapsed) Played strip
   const qCollapsed = await togglePeople(host, 'sortable-queue')
   check(qCollapsed > qOpen + 20 && (await host.locator('[data-testid=people-list]').count()) === 0, 'hiding the people list grows the queue', `${Math.round(qOpen)} -> ${Math.round(qCollapsed)} px`)
   await host.screenshot({ path: join(OUT, 'layout-host-1050-people-hidden.png') })
@@ -74,7 +94,12 @@ try {
   const uwQueue = await box(host, 'sortable-queue')
   const uwControls = await box(host, 'controls-panel')
   check(rightOf(uwQueue, uwHero) && uwControls && uwControls.y + uwControls.height <= 1440 && (await noHScroll(host)), 'host 1720×1440 (half ultra-wide): split, controls visible, no horizontal scroll', JSON.stringify({ uwHero, uwControls }))
+  await host.click('[data-testid=played-toggle]')
+  await sleep(400)
+  const uwPlayed = await box(host, 'played-list')
+  check(uwPlayed && below(await box(host, 'sortable-queue'), uwPlayed) && (await noHScroll(host)), 'host 1720×1440: the Played strip fits above the queue', JSON.stringify(uwPlayed))
   await host.screenshot({ path: join(OUT, 'layout-host-1720x1440.png') })
+  await host.click('[data-testid=played-toggle]') // back to collapsed for the remaining checks
 
   // Drag the wall between the columns: the left column grows, and the split survives a reload.
   const handle = await box(host, 'split-handle')

@@ -32,6 +32,17 @@ export interface QueueItem {
   imported: boolean // from a playlist import ("Playlist"): starts at 0 votes
 }
 
+/** A song that already played in this party (the "Played" list). */
+export interface PlayedItem {
+  id: string
+  song: Song
+  addedBy: PublicGuest | null // null = autoplay
+  isAutoplay: boolean
+  byHost: boolean
+  imported: boolean
+  playedAt: string
+}
+
 // ---- Client -> server ----
 
 export interface ClientPayloads {
@@ -58,6 +69,7 @@ export interface ClientPayloads {
   host_import_playlist: { url: string }
   host_like_song: { videoId: string; like: boolean }
   host_play_now: { itemId: string }
+  host_play_song: { videoId: string }
 }
 
 /** Host "songs per person" choices; 0 = unlimited (the default). */
@@ -86,6 +98,8 @@ export interface ServerPayloads {
   like_status: { videoId: string; liked: boolean; available: boolean; expired?: boolean }
   /** positionMs = playback position at serverTime (unix ms). */
   now_playing: { item: QueueItem | null; paused: boolean; positionMs: number; serverTime: number }
+  /** The Played list, oldest first (on join and when a song ends). */
+  history_updated: { items: PlayedItem[] }
   host_status: { connected: boolean }
   room_closed: { reason: RoomClosedReason }
   error: { code: ErrorCode; message: string; requestId?: string }

@@ -27,9 +27,13 @@ export type StateReaction = 'pop_next' | 'report_playing' | 'report_paused' | 'n
 /**
  * How the Host reacts to its player's state: ENDED asks for the next song; PLAYING and PAUSED
  * (from the controls, a click inside the iframe, or a refresh) are reported with the position,
- * which is the shared timeline guests' players follow.
+ * which is the shared timeline guests' players follow. `starting`: a new song was just loaded and
+ * hasn't reported PLAYING yet.
  */
-export function reactToState(state: number): StateReaction {
+export function reactToState(state: number, starting = false): StateReaction {
+  // Replacing a playing video makes YouTube report PAUSED for the outgoing one: that is not the
+  // host pausing the new song (it used to pause the whole party right after a skip).
+  if (starting && state === PlayerState.Paused) return 'none'
   switch (state) {
     case PlayerState.Ended:
       return 'pop_next'

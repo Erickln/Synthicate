@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import YouTube, { type YouTubeEvent } from 'react-youtube'
+import type { YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
+import { endedOnTime, transitionFade } from '../../lib/crossfade'
 import { PlayerState } from '../../lib/playback'
 import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, looksLikeAd, needsSeek, SYNC_INTERVAL_MS, type ListenStatus, type Timeline } from '../../lib/sync'
 import type { QueueItem } from '../../types/ws'
-import { iframeAlive, makeSafe, PLAYER_OPTS, type RawPlayer, type SafePlayer } from '../player'
+import { DeckView } from '../DeckView'
+import type { SafePlayer } from '../player'
+import { useDecks } from '../useDecks'
 
 /** A new track that hasn't started gets play() retried this often, this many times, before we
  *  conclude the browser blocked it and ask for a tap. Covers slow loads and windows that were in
  *  the background when the song changed (browsers may defer starting media there). */
 const START_RETRY_MS = 2500
 const START_RETRIES = 3
+/** With crossfade on, a song that starts after the old one already ended fades in this fast. */
+const FADE_IN_S = 2
 
 /**
  * A guest's own player, following the host's timeline ("listen on this device").
@@ -19,9 +24,7 @@ const START_RETRIES = 3
  * (no Premium -> ads, a blocked video, a stream error) can't affect the party. It shows a quiet
  * status line and tries again with the next song.
  */
-export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | null; timeline: Timeline; volume: VolumeState }) {
-  const [player, setPlayer] = useState<SafePlayer | null>(null)
-  const playerRef = useRef<SafePlayer | null>(null)
+export function ListenPlayer({ item, timeline, volume, crossfade = 0 }: { item: QueueItem | null; timeline: Timeline; volume: VolumeState; crossfade?: number }) {
   const [status, setStatus] = useState<ListenStatus>('idle')
   const statusRef = useRef<ListenStatus>('idle')
   const loadedRef = useRef<string | null>(null)
@@ -29,10 +32,10 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
   const lastTickRef = useRef<{ actual: number; at: number } | null>(null)
   const adTicksRef = useRef(0)
   const blockedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const live = useRef({ timeline, volume })
+  const live = useRef({ timeline, volume, crossfade })
   useEffect(() => {
-    live.current = { timeline, volume }
-  }, [timeline, volume])
+    live.current = { timeline, volume, crossfade }
+  }, [timeline, volume, crossfade])
 
   const setStatusBoth = useCallback((s: ListenStatus) => {
     statusRef.current = s
@@ -41,12 +44,24 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
 
   // YouTube's player remembers its own volume/mute (in youtube.com storage) and re-applies it when
   // a new video loads, so ours is re-applied whenever playback starts, not only before loading.
-  const applyVolume = useCallback((p: SafePlayer) => {
+  const applyGain = useCallback((p: SafePlayer, gain: number) => {
     const v = live.current.volume
-    p.setVolume(v.level)
-    if (isSilent(v)) p.mute() // slider at 0 counts as muted (see isSilent)
+    p.setVolume(Math.round(v.level * gain))
+    if (isSilent(v) || gain <= 0) p.mute() // slider at 0 counts as muted (see isSilent)
     else p.unMute()
   }, [])
+  const playerRef = useRef<SafePlayer | null>(null)
+  const decks = useDecks({
+    playerRef,
+    enabled: crossfade > 0,
+    applyGain,
+    onActiveReady: useCallback(() => {
+      loadedRef.current = null
+    }, []),
+  })
+  const { player, crossfade: startCrossfade, cut } = decks
+  const gainOf = decks.gain
+  const applyVolume = useCallback((p: SafePlayer) => applyGain(p, p === playerRef.current ? gainOf() : 1), [applyGain, gainOf])
 
   // One sync step: follow pause/play, detect ads, correct drift.
   const tick = useCallback(() => {
@@ -108,23 +123,40 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
     if (!player) return
     if (blockedTimerRef.current) clearTimeout(blockedTimerRef.current)
     if (!item) {
+      cut()
       if (loadedRef.current) player.stop()
       loadedRef.current = null
       statusRef.current = 'idle' // shown status is derived from `item` below
       return
     }
     if (loadedRef.current === item.id) return
+    const tl = live.current.timeline
+    // Crossfade: the old song (if still going) fades out on the other deck while this one fades in.
+    let target = player
+    const cf = live.current.crossfade
+    const st = lastStateRef.current
+    if (loadedRef.current && cf > 0 && !tl.paused && statusRef.current !== 'blocked') {
+      let fade = 0
+      if (st === PlayerState.Playing) {
+        const remaining = Number(player.raw.getDuration?.() ?? 0) - player.currentTime()
+        fade = transitionFade(cf, remaining, endedOnTime(remaining, cf))
+      } else if (st === PlayerState.Ended) {
+        fade = Math.min(cf, FADE_IN_S) // the host has crossfade off: just a soft fade-in
+      }
+      const next = fade > 0 ? startCrossfade(fade * 1000) : null
+      if (next) target = next
+    }
+    if (target === player) cut()
     loadedRef.current = item.id
     adTicksRef.current = 0
     lastTickRef.current = null
-    const tl = live.current.timeline
-    applyVolume(player)
+    applyVolume(target)
     if (tl.paused) {
-      player.cue(item.song.videoId, expectedPositionMs(tl) / 1000)
+      target.cue(item.song.videoId, expectedPositionMs(tl) / 1000)
       setStatusBoth('paused')
       return
     }
-    player.load(item.song.videoId, expectedPositionMs(tl) / 1000)
+    target.load(item.song.videoId, expectedPositionMs(tl) / 1000)
     lastStateRef.current = PlayerState.Unstarted // the previous track's state no longer applies
     setStatusBoth('loading')
     // Make sure the new track really starts: retry play() a few times before asking for a tap.
@@ -135,8 +167,8 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       if (attempt < START_RETRIES) {
         attempt++
         if (st !== PlayerState.Buffering) {
-          player.seek(expectedPositionMs(live.current.timeline) / 1000)
-          player.play()
+          target.seek(expectedPositionMs(live.current.timeline) / 1000)
+          target.play()
         }
         blockedTimerRef.current = setTimeout(check, START_RETRY_MS)
       } else if (st !== PlayerState.Buffering) {
@@ -144,7 +176,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
       }
     }
     blockedTimerRef.current = setTimeout(check, START_RETRY_MS)
-  }, [player, item, applyVolume, setStatusBoth])
+  }, [player, item, applyVolume, setStatusBoth, startCrossfade, cut])
 
   useEffect(
     () => () => {
@@ -194,16 +226,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
     }
   }, [player, setStatusBoth])
 
-  function onReady(e: YouTubeEvent) {
-    const raw = e.target as unknown as RawPlayer
-    if (!iframeAlive(raw)) return
-    const safe = makeSafe(raw)
-    playerRef.current = safe
-    loadedRef.current = null
-    setPlayer(safe)
-  }
-
-  const isCurrent = (e: YouTubeEvent<number>) => playerRef.current?.raw === (e.target as unknown)
+  const isCurrent = decks.isCurrent
 
   function onStateChange(e: YouTubeEvent<number>) {
     if (!isCurrent(e)) return
@@ -212,6 +235,7 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
     if (e.data === PlayerState.Playing) {
       const p = playerRef.current
       if (p) applyVolume(p) // every start of playback: new track, resume, after an ad
+      decks.activePlaying() // a pending crossfade starts now
       if (s === 'loading' || s === 'blocked' || s === 'paused') setStatusBoth('playing')
     }
     if (e.data === PlayerState.Ended) setStatusBoth('idle') // the host's next song arrives shortly
@@ -230,8 +254,14 @@ export function ListenPlayer({ item, timeline, volume }: { item: QueueItem | nul
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="relative aspect-video min-h-[200px] w-full min-w-[200px] overflow-hidden rounded-2xl bg-black ring-1 ring-white/10" data-testid="listen-player" data-status={shown}>
-        <YouTube className="yt-fill" opts={PLAYER_OPTS} onReady={onReady} onStateChange={onStateChange} onError={onError} />
+      <div
+        className="relative aspect-video min-h-[200px] w-full min-w-[200px] overflow-hidden rounded-2xl bg-black ring-1 ring-white/10"
+        data-testid="listen-player"
+        data-status={shown}
+        data-fading={decks.fading}
+        data-crossfade={crossfade}
+      >
+        <DeckView view={decks.view} onStateChange={onStateChange} onError={onError} />
         {!item && <div className="absolute inset-0 flex items-center justify-center bg-surface px-4 text-center text-muted">{t.guest.nothingPlaying}</div>}
         {shown === 'blocked' && (
           // A bar, not a full overlay: the YouTube play button underneath stays tappable (some

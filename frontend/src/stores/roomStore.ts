@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { t } from '../i18n/en'
 import type { ConnStatus } from '../lib/socket'
-import type { EndReason, ErrorCode, QueueItem, Role, RosterUser, ServerMessage } from '../types/ws'
+import type { EndReason, ErrorCode, PlayedItem, QueueItem, Role, RosterUser, ServerMessage } from '../types/ws'
 
 export interface Toast {
   id: number
@@ -22,6 +22,8 @@ export interface RoomData {
   /** People connected right now (one entry per person). */
   roster: RosterUser[]
   nowPlaying: QueueItem | null
+  /** Songs that already played, oldest first. */
+  history: PlayedItem[]
   paused: boolean
   /** Playback timeline of nowPlaying: position at `receivedAt` (local clock, ms). */
   positionMs: number
@@ -50,6 +52,7 @@ export const initialRoomData: RoomData = {
   acceptVideos: true,
   roster: [],
   nowPlaying: null,
+  history: [],
   paused: false,
   positionMs: 0,
   receivedAt: 0,
@@ -96,6 +99,8 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
           ...(state.snapshotHadSong === null ? { snapshotHadSong: msg.payload.item !== null } : {}),
         },
       }
+    case 'history_updated':
+      return { patch: { history: msg.payload.items ?? [] } }
     case 'host_status':
       return { patch: { hostConnected: msg.payload.connected } }
     case 'room_closed':

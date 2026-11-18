@@ -24,4 +24,9 @@ describe('reactToState', () => {
     expect(reactToState(PlayerState.Buffering)).toBe('none')
     expect(reactToState(PlayerState.Cued)).toBe('none')
   })
+  it('ignores the PAUSED YouTube reports while a new song is starting (a skip must not pause the party)', () => {
+    expect(reactToState(PlayerState.Paused, true)).toBe('none')
+    expect(reactToState(PlayerState.Playing, true)).toBe('report_playing')
+    expect(reactToState(PlayerState.Ended, true)).toBe('pop_next')
+  })
 })

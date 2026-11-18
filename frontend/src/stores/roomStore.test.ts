@@ -46,3 +46,10 @@ describe('applyServerMessage', () => {
     expect(applyServerMessage(s0, { type: 'error', payload: { code: 'song_unplayable', message: 'x' } }).toast?.kind).toBe('info')
   })
 })
+
+describe('history_updated', () => {
+  it('replaces the Played list', () => {
+    const items = [{ id: 'p1', song: { videoId: 'aaaaaaaaaaa', title: 'A', artist: 'X', thumbnail: '', durationSeconds: 100 }, addedBy: null, isAutoplay: true, byHost: false, imported: false, playedAt: '2026-01-01T00:00:00Z' }]
+    expect(applyServerMessage({ snapshotHadSong: null }, { type: 'history_updated', payload: { items } }).patch).toEqual({ history: items })
+  })
+})

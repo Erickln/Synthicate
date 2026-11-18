@@ -83,8 +83,9 @@ type RoomHub struct {
 	exhausted    map[string]bool
 	exhaustedFor string
 	// forYouSkip: ForYou added nothing new (or failed) for this seed (skipKey): use radio for it.
-	forYouSkip string
-	likeFor    string // video whose like state was last sent to the host tab
+	forYouSkip  string
+	likeFor     string // video whose like state was last sent to the host tab
+	historySent string // which Played list clients last got (see broadcastHistory)
 
 	persist *persister
 	cmds    chan any
@@ -239,6 +240,7 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	rh.sendTo(c, encode(TypeJoined, JoinedPayload{Role: role, PublicID: c.publicID, Code: rh.code}))
 	rh.sendTo(c, rh.queueMsg(c))
 	rh.sendTo(c, rh.nowPlayingMsg(c))
+	rh.sendTo(c, rh.historyMsg())
 	if isHost && !rh.hostAnnounced {
 		rh.hostAnnounced = true
 		rh.broadcast(encode(TypeHostStatus, HostStatusPayload{Connected: true}))
@@ -358,6 +360,9 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			// Only YouTube Music catalog songs, with the server's own metadata (not the client's).
 			s, ok := opts.Catalog.Lookup(p.Song.VideoID)
 			if !ok {
+				s, ok = r.PlayedSong(p.Song.VideoID) // "Add again" from the Played list
+			}
+			if !ok {
 				fail(room.CodeInvalidSong, "pick a song from the search")
 				return false
 			}
@@ -399,6 +404,18 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 			return false
 		}
 		if _, err := r.PlayNow(p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		r.SetPosition(0, now, false)
+		queueChanged, nowChanged = true, true
+
+	case TypeHostPlaySong:
+		var p PlaySongPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.PlaySong(actor, p.VideoID, now, opts.NewID); err != nil {
 			failErr(err)
 			return false
 		}
@@ -807,7 +824,36 @@ func (rh *RoomHub) broadcastNowPlaying() {
 	for c := range rh.clients {
 		rh.sendTo(c, rh.nowPlayingMsg(c))
 	}
+	rh.broadcastHistory()
 	rh.refreshLike()
+}
+
+func (rh *RoomHub) historyMsg() []byte {
+	h := rh.room.History
+	items := make([]PlayedDTO, len(h))
+	for i, p := range h {
+		items[i] = PlayedDTO{ID: p.ItemID, Song: p.Song, IsAutoplay: p.IsAutoplay, ByHost: p.ByHost, Imported: p.Imported, PlayedAt: p.PlayedAt}
+		if p.AddedBy != nil {
+			items[i].AddedBy = &GuestDTO{PublicID: room.PublicID(rh.code, p.AddedBy.GuestID), Nickname: p.AddedBy.Nickname}
+		}
+	}
+	return encode(TypeHistory, HistoryPayload{Items: items})
+}
+
+// broadcastHistory sends the Played list when it changed (a song ended); it's the same for everyone.
+func (rh *RoomHub) broadcastHistory() {
+	key := ""
+	if h := rh.room.History; len(h) > 0 {
+		key = fmt.Sprintf("%d:%s", len(h), h[len(h)-1].ItemID)
+	}
+	if key == rh.historySent {
+		return
+	}
+	rh.historySent = key
+	msg := rh.historyMsg()
+	for c := range rh.clients {
+		rh.sendTo(c, msg)
+	}
 }
 
 // refreshLike fetches (in the background) whether the host's account likes the current song,

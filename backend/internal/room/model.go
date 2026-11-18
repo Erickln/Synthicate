@@ -40,6 +40,17 @@ type QueueItem struct {
 	Imported   bool      `bson:"imported"` // from a playlist or mix import: starts at 0 votes
 }
 
+// Played is one song that already played in the party (the "Played" list). Failed songs aren't kept.
+type Played struct {
+	ItemID     string    `bson:"itemId"`
+	Song       Song      `bson:"song"`
+	AddedBy    *Guest    `bson:"addedBy,omitempty"`
+	IsAutoplay bool      `bson:"isAutoplay"`
+	ByHost     bool      `bson:"byHost"`
+	Imported   bool      `bson:"imported"`
+	PlayedAt   time.Time `bson:"playedAt"` // when it started playing
+}
+
 // Room is the persisted state of one party. It is never serialized to clients directly.
 type Room struct {
 	ID                bson.ObjectID  `bson:"_id,omitempty"`
@@ -49,6 +60,7 @@ type Room struct {
 	NowPlaying        *QueueItem     `bson:"nowPlaying,omitempty"`
 	LastPlayedVideoID string         `bson:"lastPlayedVideoId,omitempty"`
 	RecentlyPlayed    []string       `bson:"recentlyPlayed"` // videoIds, oldest first; keeps radio from looping
+	History           []Played       `bson:"history"`        // songs that played, oldest first (HistoryMax)
 	PlayedCounts      map[string]int `bson:"playedCounts"`   // guestId -> songs played (fairness tie-break)
 	BannedGuests      []string       `bson:"bannedGuests"`   // public IDs (see PublicID)
 	Locked            bool           `bson:"locked"`
@@ -79,6 +91,14 @@ func (r *Room) Clone() *Room {
 		c.NowPlaying = &np
 	}
 	c.RecentlyPlayed = append([]string{}, r.RecentlyPlayed...)
+	c.History = make([]Played, len(r.History))
+	for i, p := range r.History {
+		if p.AddedBy != nil {
+			g := *p.AddedBy
+			p.AddedBy = &g
+		}
+		c.History[i] = p
+	}
 	c.BannedGuests = append([]string{}, r.BannedGuests...)
 	c.Moderators = append([]string{}, r.Moderators...)
 	c.PlayedCounts = make(map[string]int, len(r.PlayedCounts))

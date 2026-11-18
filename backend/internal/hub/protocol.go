@@ -36,12 +36,13 @@ const (
 	TypeHostImport     = "host_import_playlist"
 	TypeHostLike       = "host_like_song" // like/unlike on the host's connected YouTube Music account
 	TypeHostPlayNow    = "host_play_now"  // start a queued song right away
+	TypeHostPlaySong   = "host_play_song" // start a song from the Played list right away
 )
 
 // Who may send each privileged message. Moderators get everything except these host-only ones.
 var hostOnlyTypes = map[string]bool{
 	TypeHostCloseRoom: true, TypeHostSetMod: true, TypeHostClearQueue: true, TypeHostVideos: true, TypeHostImport: true,
-	TypeHostPlayNow: true,
+	TypeHostPlayNow: true, TypeHostPlaySong: true,
 }
 
 // Sent by the host's player itself (it is the party's master timeline): only the /host
@@ -64,7 +65,8 @@ const (
 	TypeRoster       = "roster_updated"
 	TypeRoleUpdated  = "role_updated"
 	TypeImportDone   = "import_done"
-	TypeLikeStatus   = "like_status" // to the /host tab: like state of the current song on its account
+	TypeLikeStatus   = "like_status"     // to the /host tab: like state of the current song on its account
+	TypeHistory      = "history_updated" // the "Played" list (on join and when a song ends)
 )
 
 // Roles.
@@ -219,6 +221,10 @@ type ImportDonePayload struct {
 	Skipped int    `json:"skipped"`
 }
 
+type PlaySongPayload struct {
+	VideoID string `json:"videoId"`
+}
+
 type SongLimitPayload struct {
 	Limit int `json:"limit"` // 0 = unlimited
 }
@@ -262,6 +268,22 @@ type NowPlayingPayload struct {
 	Paused     bool          `json:"paused"`
 	PositionMs int64         `json:"positionMs"` // playback position at ServerTime
 	ServerTime int64         `json:"serverTime"` // unix ms when this message was built
+}
+
+// PlayedDTO is one song of the "Played" list. The same for every viewer.
+type PlayedDTO struct {
+	ID         string    `json:"id"`
+	Song       room.Song `json:"song"`
+	AddedBy    *GuestDTO `json:"addedBy"`
+	IsAutoplay bool      `json:"isAutoplay"`
+	ByHost     bool      `json:"byHost"`
+	Imported   bool      `json:"imported"`
+	PlayedAt   time.Time `json:"playedAt"`
+}
+
+// HistoryPayload: songs that played, oldest first.
+type HistoryPayload struct {
+	Items []PlayedDTO `json:"items"`
 }
 
 type HostStatusPayload struct {

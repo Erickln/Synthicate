@@ -1765,3 +1765,40 @@ func TestSessionsPresence(t *testing.T) {
 	h.send(TypeHostPause, struct{}{}, "")
 	eventually(t, "paused", func() bool { p, _ := sessions.Presence(ctx); return p.State == "paused" })
 }
+
+func (c *wsc) expectHistory(desc string, pred func(HistoryPayload) bool) HistoryPayload {
+	c.t.Helper()
+	var p HistoryPayload
+	c.expectMatch(TypeHistory, desc, func(m inMsg) bool {
+		p = HistoryPayload{}
+		_ = json.Unmarshal(m.Payload, &p)
+		return pred(p)
+	})
+	return p
+}
+
+func TestPlayedListAddAgainAndPlaySong(t *testing.T) {
+	cat := fakeCatalog{song("s1").VideoID: song("s1"), song("s2").VideoID: song("s2")}
+	e := newEnv(t, func(o *Options) { o.Catalog = cat })
+	h, cur := startPlaying(t, e)
+	g := e.join("ann", "")
+	g.expectHistory("empty on join", func(p HistoryPayload) bool { return len(p.Items) == 0 })
+	h.send(TypeAddSong, AddSongPayload{Song: song("s2")}, "")
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: cur}, "")
+	p := g.expectHistory("s1 played", func(p HistoryPayload) bool { return len(p.Items) == 1 })
+	if it := p.Items[0]; it.Song.Title != "Song s1" || !it.ByHost || it.AddedBy == nil || it.PlayedAt.IsZero() {
+		t.Fatalf("played item = %+v", it)
+	}
+	// "Add again" works even when the search catalog forgot the song (it's the server's own data).
+	delete(cat, song("s1").VideoID)
+	g.send(TypeAddSong, AddSongPayload{Song: song("s1")}, "")
+	g.expectQueue("s1 again", hasTitles("Song s1"))
+	// Only the host plays a Played song right away.
+	g.send(TypeHostPlaySong, PlaySongPayload{VideoID: song("s1").VideoID}, "")
+	g.expectError(CodeNotHost)
+	h.send(TypeHostPlaySong, PlaySongPayload{VideoID: song("s1").VideoID}, "")
+	g.expectNowPlaying("s1 plays now", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.Title == "Song s1" })
+	g.expectHistory("s2 joined Played", func(p HistoryPayload) bool { return len(p.Items) == 2 && p.Items[1].Song.Title == "Song s2" })
+	h.send(TypeHostPlaySong, PlaySongPayload{VideoID: song("zz").VideoID}, "")
+	h.expectError(room.CodeItemNotFound)
+}

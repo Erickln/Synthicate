@@ -5,6 +5,7 @@ import type { QueueItem } from '../../types/ws'
 import { ListIcon, PinIcon, RadioIcon, StarIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
 import { ArtistLink, SongLink } from './SongLink'
+import { Art } from './Art'
 import { Tip } from './Tip'
 
 /** Pinned / Host pick / Playlist badges (queue rows and the hero). */
@@ -145,11 +146,7 @@ export function QueueRow({
       {leading}
       <span className="w-5 shrink-0 text-right text-sm font-semibold tabular-nums text-muted">{index + 1}</span>
       <div className="relative shrink-0">
-        {item.song.thumbnail ? (
-          <img src={item.song.thumbnail} alt="" className="h-12 w-12 rounded-xl object-cover" loading="lazy" draggable={false} />
-        ) : (
-          <div className="h-12 w-12 rounded-xl bg-surface-2" />
-        )}
+        <Art src={item.song.thumbnail} videoId={item.song.videoId} className="h-12 w-12 rounded-xl object-cover" draggable={false} />
         {item.isAutoplay && (
           <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-bg text-muted ring-1 ring-line" title={t.guest.autoplay}>
             <RadioIcon className="h-3 w-3" />

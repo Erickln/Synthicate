@@ -188,6 +188,8 @@ try {
   const skipPlaying = (await ensureListening(ann)) && (await ensureListening(bob))
   const dS = await settledDrift(host, bob)
   check(skipFollowed && skipPlaying && dS < 2.5, 'after a skip, every guest plays the new song in sync', `${skipTitle} · ${dS.toFixed(2)}s`)
+  const hostPlays = await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 1 && (await hostTime(host)) > 1, 10000)
+  check(hostPlays, 'a skip never pauses the party (the host keeps playing the new song)', `host time ${(await hostTime(host)).toFixed(1)}s`)
 
   // 7c. Refresh keeps this device's volume (read from localStorage on mount and on each track)
   await ann.reload()

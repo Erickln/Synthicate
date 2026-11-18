@@ -160,6 +160,19 @@ export const en = {
     github: 'Synthicate is open source. View it on GitHub.',
   },
 
+  played: {
+    title: 'Played',
+    show: 'Show the songs that already played',
+    hide: 'Hide the songs that already played',
+    addAgain: 'Add again',
+    addAgainTip: 'Add this song to the queue again (it counts as your request).',
+    inQueue: 'In queue',
+    playing: 'Playing',
+    blocked: { locked: 'The host locked the queue', cap: 'You reached the host’s songs-per-person limit' },
+    by: (name: string) => `added by ${name}`,
+    autoplay: 'autoplay',
+  },
+
   queue: {
     playlist: 'Playlist',
     requestedBy: 'Requested by',
@@ -204,6 +217,14 @@ export const en = {
     volume: 'Volume on this device',
     down: 'Volume down',
     up: 'Volume up',
+    wheelHint: 'Volume on this device. Scroll the mouse wheel over it to turn it up or down.',
+    crossfade: 'Crossfade',
+    crossfadeOff: 'Off',
+    crossfadeSeconds: (s: number) => `${s} s`,
+    crossfadeTipHost:
+      'Crossfade on this screen: the next song starts this many seconds early and the two blend. Skips blend in 1 second. Off by default.',
+    crossfadeTipGuest:
+      'Crossfade on this device: songs blend into each other. The host decides when songs change, so the blend can only be as long as the host’s own crossfade (a soft fade-in when the host has it off).',
   },
 
   listen: {

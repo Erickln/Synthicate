@@ -21,7 +21,12 @@ async function joinAs(page, nick) {
 }
 const count = async (page) => Number(await page.getAttribute('[data-testid=effects-layer]', 'data-effects-count'))
 async function clickLogo(page, times = 10) {
-  for (let i = 0; i < times; i++) await page.click('[data-testid=logo]', { delay: 10 })
+  await page.bringToFront() // background tabs are throttled: the clicks would be too slow
+  // Real mouse clicks at the logo, without re-checking it before each one (that alone can take
+  // longer than the 4 s window in a busy headless browser).
+  const box = await page.locator('[data-testid=logo]').boundingBox()
+  if (!box) throw new Error('logo not visible')
+  for (let i = 0; i < times; i++) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { delay: 10 })
 }
 
 let ann
@@ -132,6 +137,7 @@ try {
   await dan.click('[data-testid=search-clear]')
   check(found.every((n) => n > 0), 'search still finds songs after lyrics open on three screens at once', found.join(', '))
   await Promise.all(lyricsPages.map((p) => p.click('[data-testid=lyrics-toggle]')))
+  await dan.context().close() // not needed anymore: fewer YouTube players in the headless browser
 
   // 5c. Host: title on the left, artist + tags on the right; hover details on the resize wall.
   const titleBox = await host.locator('[data-testid=now-title]').boundingBox()
@@ -155,6 +161,111 @@ try {
   await sleep(500)
   const heightsAfter = await heroH()
   check(Math.abs(heightsAfter[0] - heightsBefore[0]) < 1 && Math.abs(heightsAfter[1] - heightsBefore[1]) < 1, 'Now Playing keeps the same height from song to song (host and guest)', `host ${heightsBefore[0]} -> ${heightsAfter[0]}, guest ${heightsBefore[1]} -> ${heightsAfter[1]}`)
+
+  // 5e. Played list (host and guests): songs that already played, above the queue.
+  const played = carla.locator('[data-testid=played-list]')
+  check(await waitFor(async () => Number(await played.getAttribute('data-count').catch(() => 0)) >= 1, 10000) && (await played.getAttribute('data-open')) === 'false', 'guests see "Played (N)" above the queue, collapsed', `${await played.getAttribute('data-count')} played`)
+  await carla.click('[data-testid=played-toggle]')
+  const againRow = carla.locator('[data-testid=played-item]').filter({ has: carla.locator('[data-testid=played-add]') }).first()
+  const againTitle = (await againRow.count()) > 0 ? await againRow.getAttribute('data-title') : null
+  if (againTitle) await againRow.locator('[data-testid=played-add]').click()
+  check(!!againTitle && (await waitFor(async () => (await carla.locator(`[data-testid=guest-queue-item][data-title="${againTitle.replace(/"/g, '\\"')}"]`).count()) === 1, 8000)), 'Add again puts a played song back in the queue', againTitle ?? 'no played song to add')
+  check(await waitFor(async () => (await carla.locator('[data-testid=played-item]').filter({ hasText: againTitle ?? '' }).locator('[data-testid=played-in-queue]').count()) === 1, 5000), 'the played song then shows "In queue"')
+  await host.click('[data-testid=played-toggle]')
+  const replay = host.locator('[data-testid=played-item]').filter({ has: host.locator('[data-testid=played-play-now]') }).first()
+  const replayTitle = await replay.getAttribute('data-title')
+  await replay.locator('[data-testid=played-play-now]').click()
+  check(await waitFor(async () => (await host.locator('[data-testid=now-title]').textContent()) === replayTitle, 10000), 'host: Play now from Played starts that song', replayTitle ?? '')
+  await unlockHostSound(host)
+  await carla.reload()
+  await carla.waitForSelector('[data-testid=guest-page]')
+  check(await waitFor(async () => (await carla.getAttribute('[data-testid=played-list]', 'data-open')) === 'true', 8000), 'the Played list stays open after a reload (per device)')
+  await carla.click('[data-testid=played-toggle]')
+
+  // 5f. Mouse wheel over the volume control turns it up/down and doesn't scroll the page.
+  const slider = carla.locator('[data-testid=volume-slider]')
+  await slider.scrollIntoViewIfNeeded()
+  await slider.hover()
+  const vol0 = Number(await slider.inputValue())
+  const scroll0 = await carla.evaluate(() => window.scrollY)
+  await carla.mouse.wheel(0, 100)
+  await carla.mouse.wheel(0, 100)
+  const volDown = await waitFor(async () => { const v = Number(await slider.inputValue()); return v === Math.max(0, vol0 - 4) ? v : null }, 3000)
+  await carla.mouse.wheel(0, -100)
+  const volUp = await waitFor(async () => { const v = Number(await slider.inputValue()); return v === Math.max(0, vol0 - 4) + 2 ? v : null }, 3000)
+  const scroll1 = await carla.evaluate(() => window.scrollY)
+  check(volDown !== null && volUp !== null && scroll1 === scroll0, 'the mouse wheel over the volume changes it by 2 per notch (page does not scroll)', `${vol0} -> ${volDown} -> ${volUp}, scroll ${scroll0} -> ${scroll1}`)
+  check((await slider.getAttribute('title'))?.includes('wheel') ?? false, 'the volume tooltip mentions the wheel')
+
+  // 5g. Crossfade (per device, Off by default): the host starts the next song early and the two blend.
+  const decks = (page, sel) => page.locator(`${sel} [data-testid=player-deck]`).count()
+  check((await host.getAttribute('[data-testid=player]', 'data-crossfade')) === '0' && (await decks(host, '[data-testid=player]')) === 1, 'crossfade is Off by default (one player)')
+  await host.bringToFront() // the muted test host isn't "audible", so a background tab would be throttled
+  await host.selectOption('[data-testid=crossfade-select]', '3')
+  await carla.selectOption('[data-testid=crossfade-select]', '3')
+  const readyDecks = (page, sel) => page.locator(`${sel} [data-testid=player-deck][data-ready=true]`).count()
+  check(await waitFor(async () => (await readyDecks(host, '[data-testid=player]')) === 2, 15000), 'crossfade on: a second player is ready for the blend')
+  await waitFor(async () => (await readyDecks(carla, '[data-testid=listen-player]')) === 2, 15000)
+  await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 1, 10000)
+  const fadeFrom = await host.locator('[data-testid=now-title]').textContent()
+  const carlaListening = (await carla.getAttribute('[data-testid=listen-player]', 'data-status')) === 'playing'
+  host.once('crash', () => console.log('    debug: the host page crashed'))
+  const seekDuration = await host.evaluate(() => window.__synHost?.seekNearEnd(7))
+  if (!(seekDuration > 7)) console.log('    debug: seekNearEnd got duration', seekDuration)
+  let sawHostFade = false
+  let sawGuestFade = false
+  let changedAt = null
+  let leftAtChange = null
+  let lastLeft = null
+  const fadeStart = Date.now()
+  while (Date.now() - fadeStart < 20000) {
+    if ((await host.getAttribute('[data-testid=player]', 'data-fading')) === 'true') sawHostFade = true
+    if ((await carla.getAttribute('[data-testid=listen-player]', 'data-fading')) === 'true') sawGuestFade = true
+    if (changedAt === null) {
+      if ((await host.locator('[data-testid=now-title]').textContent()) !== fadeFrom) {
+        changedAt = Date.now() - fadeStart
+        leftAtChange = lastLeft
+      } else lastLeft = await host.evaluate(() => window.__synHost?.remaining() ?? null)
+    }
+    if (sawHostFade && changedAt !== null && (sawGuestFade || !carlaListening) && (await host.getAttribute('[data-testid=player]', 'data-fading')) === 'false') break
+    await sleep(100)
+  }
+  if (changedAt === null) console.log('    debug: no song change;', JSON.stringify({ hook: await host.evaluate(() => !!window.__synHost), state: await host.evaluate(() => window.__synHost?.lastState()), left: await host.evaluate(() => window.__synHost?.remaining()), banner: await host.locator('[data-testid=sound-banner]').count(), queue: await host.locator('[data-testid=queue-item]').count(), decks: await host.$$eval('[data-testid=player-deck]', (els) => els.map((e) => `${e.dataset.deck}:${e.dataset.active}:${e.dataset.ready}`)) }))
+  check(sawHostFade && leftAtChange !== null && leftAtChange > 1.5 && leftAtChange < 4.5, 'host: the next song starts ~3 s early and the two blend', `changed with ${leftAtChange?.toFixed(1)} s of the old song left (after ${changedAt} ms), fade seen: ${sawHostFade}`)
+  if (carlaListening) check(sawGuestFade, 'a listening guest with crossfade on blends too')
+  else console.log('    note: carla was not listening; guest blend not checked')
+  check(await waitFor(async () => (await host.getAttribute('[data-testid=player]', 'data-fading')) === 'false' && (await host.locator('[data-testid=player] [data-testid=player-deck][data-active=true]').count()) === 1, 10000), 'after the blend only the new song plays')
+  await host.reload()
+  await host.waitForSelector('[data-testid=host-page]')
+  await unlockHostSound(host)
+  check((await host.inputValue('[data-testid=crossfade-select]')) === '3', 'the crossfade setting is remembered per device')
+  await host.selectOption('[data-testid=crossfade-select]', '0')
+  await carla.selectOption('[data-testid=crossfade-select]', '0')
+  check(await waitFor(async () => (await decks(host, '[data-testid=player]')) === 1, 5000), 'crossfade Off: back to a single player')
+  await carla.reload() // back to one player on this guest too (keeps the headless browser light)
+  await carla.waitForSelector('[data-testid=guest-page]')
+  await waitFor(async () => (await host.evaluate(() => window.__synHost?.lastState())) === 1, 15000)
+  await unlockHostSound(host)
+
+  // 5h. Thumbnails never show a broken image: a dead art link falls back to the video's thumbnail.
+  const eve = await newPage({ width: 1440, height: 900 })
+  await eve.context().route(/googleusercontent\.com/, (r) => r.abort())
+  await joinAs(eve, 'Eve')
+  await waitFor(async () => (await eve.locator('[data-testid=guest-queue-item]').count()) >= 3, 10000)
+  await sleep(3000)
+  const broken = async (page) => page.evaluate(() => [...document.images].filter((i) => i.complete && i.naturalWidth === 0 && i.getAttribute('src')).map((i) => i.src))
+  const fellBack = await eve.locator('[data-testid=art][data-fallback=true]').count()
+  const brokenEve = await broken(eve)
+  check(fellBack > 0 && brokenEve.length === 0, 'dead art links fall back to the YouTube thumbnail (no broken images)', `${fellBack} fell back, broken: ${brokenEve.slice(0, 2).join(' ')}`)
+  await eve.context().route(/ytimg\.com/, (r) => r.abort())
+  await eve.reload()
+  await eve.waitForSelector('[data-testid=guest-page]')
+  await sleep(3000)
+  const tiles = await eve.locator('[data-testid=art-fallback]').count()
+  const brokenEve2 = await broken(eve)
+  check(tiles > 0 && brokenEve2.length === 0, 'with no image at all, a ♪ tile shows instead of a broken icon', `${tiles} tiles, broken: ${brokenEve2.length}`)
+  check((await broken(host)).length === 0 && (await broken(carla)).length === 0, 'no broken images on the host or guest pages')
+  await eve.context().close()
 
   // 6. Secret animations: off by default; 10 quick logo clicks turn them on (this device only).
   check((await carla.getAttribute('[data-testid=effects-layer]', 'data-effects')) === 'off' && (await carla.locator('[data-testid=effects-menu]').count()) === 0, 'animations are off by default (and hidden)')
@@ -193,9 +304,10 @@ try {
   check(saved?.includes('"subtle"') && saved.includes('1.5'), 'animation style and intensity are saved per device', saved ?? '')
   await carla.keyboard.press('Escape')
   await carla.locator('body').click({ position: { x: 5, y: 600 } }) // drop focus from the settings
+  const clickStart = Date.now()
   await clickLogo(carla)
   const state = await carla.getAttribute('[data-testid=effects-layer]', 'data-effects')
-  if (state !== 'off') console.log('    debug: effects still', state, await carla.evaluate(() => localStorage.getItem('syn.effects')))
+  if (state !== 'off') console.log('    debug: effects still', state, `(10 clicks took ${Date.now() - clickStart} ms)`, await carla.evaluate(() => localStorage.getItem('syn.effects')))
   check(await waitFor(async () => (await carla.getAttribute('[data-testid=effects-layer]', 'data-effects')) === 'off', 2000), '10 more clicks turn them off')
 
   const own = appErrors(errors)

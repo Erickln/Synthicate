@@ -37,6 +37,9 @@ Notes:
 - **Play now (host):** hover a song in the queue and press ▶ to play it right away.
 - **Lyrics:** press **Lyrics** above the queue. Choose **All lyrics** or **Current line**, drag the panel's bottom edge to resize it. Lyrics come from YouTube Music, or from LRCLIB (lrclib.net) when YouTube Music has none; not every song has lyrics, and the current-line mode needs timed lyrics.
 - If the terminal or the host page says your **YouTube Music login expired**, run `./scripts/connect-ytmusic.sh` again and restart the party (likes and personal autoplay need it).
+- **Played songs:** "Played" above the queue lists the songs that already played. Open it to **Add again** a song (it counts as your request) or, as the host, **Play now**.
+- **Crossfade:** the ⇄ menu next to the volume blends each song into the next (1–12 seconds, **Off** by default). Each device has its own setting. On the host, the next song starts that many seconds early; a guest's blend can only be as long as the host's (a soft fade-in when the host has it off).
+- **Volume with the mouse wheel:** hover the volume slider and scroll up or down.
 - **Resize the columns:** drag the thin wall between the left and right sides (double-click it to reset). Each device remembers its own split.
 - **Like songs (host):** with your YouTube Music account connected, a heart next to the volume likes the current song on your account.
 - Song titles and artists link to YouTube Music (official videos to YouTube), and hovering a tag (Song, Autoplay, Playlist…) explains it.

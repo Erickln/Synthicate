@@ -57,6 +57,8 @@ export class FxEngine {
       const img = document.createElement('img')
       img.src = g.thumbnail
       img.alt = ''
+      img.referrerPolicy = 'no-referrer'
+      img.onerror = () => img.remove() // never a broken-image icon
       el.appendChild(img)
     }
     const title = document.createElement('span')

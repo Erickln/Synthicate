@@ -28,10 +28,22 @@ THUMB_SIZE = 544
 _GOOGLE_SIZE_RE = re.compile(r"=w\d+-h\d+")
 
 
+# YouTube video thumbnails come signed (`?sqp=…&rs=…`), and those signatures stop working after a
+# while: a song that stays queued for long, or a saved party, then shows a broken image. The plain
+# `hqdefault.jpg` of every public video never expires.
+_YTIMG_RE = re.compile(r"^(?:https?:)?//i\d*\.ytimg\.com/(?:vi|vi_webp)/([A-Za-z0-9_-]{11})/")
+
+
+def stable_ytimg(url: str) -> str:
+    m = _YTIMG_RE.match(url)
+    return f"https://i.ytimg.com/vi/{m.group(1)}/hqdefault.jpg" if m else url
+
+
 def upscale_thumbnail(url: str) -> str:
-    """Search results only carry 60/120px art; Google image URLs accept a larger size suffix."""
+    """Search results only carry 60/120px art; Google image URLs accept a larger size suffix.
+    YouTube video thumbnails become their stable, unsigned form."""
     if "googleusercontent.com" not in url:
-        return url
+        return stable_ytimg(url)
     return _GOOGLE_SIZE_RE.sub(f"=w{THUMB_SIZE}-h{THUMB_SIZE}", url, count=1)
 
 

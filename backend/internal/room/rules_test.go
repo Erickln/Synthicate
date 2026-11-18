@@ -886,3 +886,63 @@ func TestClearQueueHoldsAutoplayOnlyWhilePlaying(t *testing.T) {
 		t.Fatalf("playing: hold until the next song (hold=%v queue=%d)", r.AutoplayHold, len(r.Queue))
 	}
 }
+
+func TestHistory(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	mustAdd(t, r, guest("a"), song("a1"), t0, ids)
+	r.Advance(false) // a1 playing
+	r.SetPosition(30_000, t0.Add(time.Minute), false)
+	mustAdd(t, r, guest("b"), song("b1"), t0, ids)
+	r.Advance(false) // a1 ended → Played; b1 playing
+	if len(r.History) != 1 || r.History[0].Song.VideoID != song("a1").VideoID || r.History[0].AddedBy.GuestID != guest("a").GuestID {
+		t.Fatalf("history = %+v", r.History)
+	}
+	if want := t0.Add(30 * time.Second); !r.History[0].PlayedAt.Equal(want) {
+		t.Fatalf("played at %v, want %v (when it started)", r.History[0].PlayedAt, want)
+	}
+	r.Advance(true) // b1 failed: not in Played
+	if len(r.History) != 1 {
+		t.Fatalf("a failed song was recorded: %+v", r.History)
+	}
+	for i := range HistoryMax + 5 {
+		mustAdd(t, r, guest("c"), song(fmt.Sprintf("c%d", i)), t0, ids)
+		r.Advance(false)
+	}
+	r.Advance(false)
+	if len(r.History) != HistoryMax || r.History[HistoryMax-1].Song.VideoID != song(fmt.Sprintf("c%d", HistoryMax+4)).VideoID {
+		t.Fatalf("cap: len=%d last=%+v", len(r.History), r.History[len(r.History)-1].Song)
+	}
+	if c := r.Clone(); len(c.History) != HistoryMax || &c.History[0] == &r.History[0] {
+		t.Fatal("clone must deep-copy the history")
+	}
+}
+
+func TestPlaySongFromHistory(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	host := Actor{GuestID: "h", IsHost: true}
+	mustAdd(t, r, guest("a"), song("a1"), t0, ids)
+	r.Advance(false)
+	mustAdd(t, r, guest("a"), song("a2"), t0, ids)
+	r.Advance(false) // a1 played, a2 playing
+	if s, ok := r.PlayedSong(song("a1").VideoID); !ok || s.Title != "Song a1" {
+		t.Fatalf("PlayedSong = %+v %v", s, ok)
+	}
+	wantCode(t, r.PlaySong(host, song("zz").VideoID, t0, ids), CodeItemNotFound)
+	if err := r.PlaySong(host, song("a1").VideoID, t0, ids); err != nil {
+		t.Fatal(err)
+	}
+	if r.NowPlaying == nil || r.NowPlaying.Song.VideoID != song("a1").VideoID || !r.NowPlaying.ByHost {
+		t.Fatalf("now playing = %+v", r.NowPlaying)
+	}
+	wantCode(t, r.PlaySong(host, song("a1").VideoID, t0, ids), CodeAlreadyPlaying)
+	// Already waiting in the queue: that copy plays (no duplicate).
+	mustAdd(t, r, guest("b"), song("a2"), t0, ids)
+	if err := r.PlaySong(host, song("a2").VideoID, t0, ids); err != nil {
+		t.Fatal(err)
+	}
+	if r.NowPlaying.Song.VideoID != song("a2").VideoID || len(r.Queue) != 0 {
+		t.Fatalf("now=%+v queue=%v", r.NowPlaying.Song, titles(r))
+	}
+}

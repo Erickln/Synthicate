@@ -10,11 +10,13 @@ import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer
 import { HOST_SEARCH_ID, HostSearchBox } from '../components/host/HostSearchBox'
 import { JoinPanel } from '../components/host/HostPanels'
 import { SortableQueue } from '../components/host/SortableQueue'
-import { VolumeControl } from '../components/media'
+import { CrossfadeControl, VolumeControl } from '../components/media'
 import { PeoplePanel } from '../components/PeopleList'
 import { NowPlayingInfo } from '../components/ui/Hero'
 import { Backdrop } from '../components/ui/overlay'
+import { PlayedList } from '../components/ui/PlayedList'
 import { usePublicUrl } from '../hooks/usePublicUrl'
+import { useCrossfade } from '../hooks/useCrossfade'
 import { useLocalVolume } from '../hooks/useLocalVolume'
 import { useRoomConnection } from '../hooks/useRoomConnection'
 import { t } from '../i18n/en'
@@ -79,8 +81,9 @@ export default function HostPage() {
 function HostRoom({ code, token, onRestart }: { code: string; token: string; onRestart: (label: string) => React.ReactNode }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
-  const { status, queue, nowPlaying, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, roster, publicId, end } = useRoomStore()
+  const { status, queue, nowPlaying, history, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, roster, publicId, end } = useRoomStore()
   const [volume, setVolume] = useLocalVolume()
+  const [crossfade, setCrossfade] = useCrossfade()
   const [showQr, setShowQrState] = useState(getShowQr)
   const toggleQr = useCallback(() => {
     setShowQrState((v) => {
@@ -168,7 +171,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-hidden p-4 lg:p-5" data-testid="host-page" data-clean={!controlsVisible}>
-      <Backdrop art={nowPlaying?.song.thumbnail} />
+      <Backdrop art={nowPlaying?.song.thumbnail} videoId={nowPlaying?.song.videoId} />
 
       {(controlsVisible || !online) && (
         <header className="flex shrink-0 flex-wrap items-center gap-2" data-testid="host-toolbar">
@@ -199,7 +202,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto" data-testid="host-left">
           <section className="glass flex flex-col gap-2.5 rounded-3xl p-3" data-testid="host-hero">
             <div className="mx-auto w-full max-w-[calc((100vh_-_26rem)*16/9)] min-w-0">
-              <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} />
+              <HostPlayer ref={playerRef} send={send} nowPlaying={nowPlaying} queue={queue} timeline={{ positionMs, receivedAt, paused }} volume={volume} crossfade={crossfade} />
             </div>
             <div className="flex flex-col gap-2.5 px-2">
               <NowPlayingInfo
@@ -212,7 +215,12 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
                 size="md"
                 aside={controlsVisible && <LikeButton send={send} nowPlaying={nowPlaying} />}
               />
-              {controlsVisible && <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />}
+              {controlsVisible && (
+                <div className="flex items-center gap-2">
+                  <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
+                  <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipHost} />
+                </div>
+              )}
             </div>
           </section>
 
@@ -245,6 +253,15 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         <div className="flex min-h-0 flex-col gap-4" data-testid="host-right">
           {showQr && <JoinPanel url={`${publicBase}/`} compact />}
           <LyricsDock showToggle={controlsVisible} />
+          {controlsVisible && (
+            <PlayedList
+              history={history}
+              queue={queue}
+              nowPlaying={nowPlaying}
+              onAdd={(song) => send('add_song', { song })}
+              onPlayNow={(song) => send('host_play_song', { videoId: song.videoId })}
+            />
+          )}
           <SortableQueue
             queue={queue}
             interactive={interactive}
