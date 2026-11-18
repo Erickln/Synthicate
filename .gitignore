@@ -29,3 +29,6 @@ dist/
 # Local-only secrets: YouTube Music login (connect-ytmusic.sh), party settings (co-host name)
 search-service/.auth/
 party.local.env
+# Windows app build (scripts/build-exe.sh): the chosen folder; the web app copied in for embedding
+build.local.env
+backend/internal/webui/dist/

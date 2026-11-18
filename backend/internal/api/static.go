@@ -25,6 +25,12 @@ func StaticHandler(dir string) (http.Handler, error) {
 	if _, err := fs.Stat(fsys, "index.html"); err != nil {
 		return nil, fmt.Errorf("static dir %s has no index.html (build the frontend first): %w", root, err)
 	}
+	return StaticHandlerFS(fsys), nil
+}
+
+// StaticHandlerFS serves a built single-page app from fsys (same rules as StaticHandler), e.g. the
+// copy embedded in the Windows app. fsys must contain index.html.
+func StaticHandlerFS(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
@@ -48,5 +54,5 @@ func StaticHandler(dir string) (http.Handler, error) {
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFileFS(w, r, fsys, "index.html")
-	}), nil
+	})
 }

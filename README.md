@@ -49,6 +49,26 @@ Notes:
 - **Copy public link** puts the friends' link on your clipboard. **Accept music videos** decides whether official music videos (not just songs) can be queued.
 - Friends without YouTube Premium may see ads on their own device. Only their player is affected; the party keeps going. Phones stop playing when the screen locks or the guest switches apps.
 
+## Windows app (no WSL or Docker)
+
+`./scripts/build-exe.sh` (run in WSL) builds a standalone Windows app: a `Synthicate` folder with **`Synthicate.exe`**. Double-click it and the whole party runs on Windows: database, search, the app, the public link and the Discord status. Nothing else needs to be installed or running.
+
+```bash
+./scripts/build-exe.sh --out 'C:\Apps'   # builds C:\Apps\Synthicate (the folder is remembered in build.local.env)
+./scripts/build-exe.sh                   # rebuild into the same folder
+./scripts/build-exe.sh --with-login      # also copy your YouTube Music login (search-service/.auth) into the app
+```
+
+- **The build needs:** WSL, Windows Python 3.12+ (the `py` launcher), Go, Node.js. The first build downloads MongoDB for Windows (about 800 MB) and cloudflared, both pinned and checksum-verified. They are cached in `%LOCALAPPDATA%\Synthicate-build`. The app folder is about 300 MB. A self-check runs at the end on spare ports.
+- **Rebuilding keeps your data:** your settings (`synthicate.env`, created from `party.local.env` the first time), parties (`data\`) and login (`auth\`) stay.
+- **Using it:**
+  - **Start:** double-click `Synthicate.exe`. **Stop:** Ctrl-C or close its window.
+  - **YouTube Music login:** `Synthicate.exe connect` (same Incognito steps as above), `Synthicate.exe disconnect`.
+  - **Public link:** it stays the same between parties. `Synthicate.exe --stop-tunnel` closes it, `--new-tunnel` opens a new one.
+  - **Logs:** in `logs\`.
+- **Don't run it while the WSL party (`./scripts/party.sh`) is running:** they use the same ports, and the app says so.
+- **Windows SmartScreen / Defender:** the first start of a newly built app can be slow while Windows scans the new files. If SmartScreen shows "Windows protected your PC", click **More info → Run anyway** (the app isn't code-signed).
+
 ## Development
 
 See [CLAUDE.md](CLAUDE.md) for the architecture, the WebSocket contract, and every command:
