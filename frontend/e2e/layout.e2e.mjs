@@ -55,7 +55,7 @@ try {
   await host.screenshot({ path: join(OUT, 'layout-host-1050.png') })
   const cf = await box(host, 'crossfade-control')
   const slider = await host.locator('[data-testid=volume-slider]').boundingBox()
-  check(cf && slider && slider.width >= 120 && cf.x + cf.width <= (hero?.x ?? 0) + (hero?.width ?? 0) + 1, 'host 1050×900: the crossfade control fits next to the volume', JSON.stringify({ cf, slider }))
+  check(cf && slider && slider.width >= 200 && cf.y >= slider.y + slider.height && cf.x + cf.width <= (hero?.x ?? 0) + (hero?.width ?? 0) + 1, 'host 1050×900: the crossfade slider sits under the volume (both wide)', JSON.stringify({ cf, slider }))
 
   // One song played: the Played strip appears above the queue; opened, everything still fits.
   const firstTitle = await host.locator('[data-testid=now-title]').textContent()

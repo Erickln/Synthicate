@@ -216,8 +216,8 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
                 aside={controlsVisible && <LikeButton send={send} nowPlaying={nowPlaying} />}
               />
               {controlsVisible && (
-                <div className="flex items-center gap-2">
-                  <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
+                <div className="flex flex-col gap-2">
+                  <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
                   <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipHost} />
                 </div>
               )}

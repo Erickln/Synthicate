@@ -163,8 +163,8 @@ function GuestRoom({
                 titleTestid="guest-now-title"
               />
             </div>
-            <div className="flex items-center gap-2">
-              <VolumeControl volume={volume} onChange={setVolume} large className="min-w-0 flex-1" />
+            <div className="flex flex-col gap-2">
+              <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
               <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipGuest} />
             </div>
           </section>

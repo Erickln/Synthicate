@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { t } from '../i18n/en'
 import type { VolumeState } from '../lib/prefs'
-import { CROSSFADE_MAX, CROSSFADE_MIN } from '../lib/crossfade'
+import { CROSSFADE_MAX } from '../lib/crossfade'
 import { stepVolume, wheelPixels, wheelVolume } from '../lib/volume'
 import type { Song } from '../types/ws'
 import { MinusIcon, MuteIcon, PlusBoldIcon, SpeakerIcon } from './icons'
@@ -112,33 +112,36 @@ export function VolumeControl({
   )
 }
 
-const CROSSFADE_CHOICES = [0, ...Array.from({ length: CROSSFADE_MAX - CROSSFADE_MIN + 1 }, (_, i) => i + CROSSFADE_MIN)]
-
-/** This device's crossfade: Off (default) or 1–12 seconds. */
+/**
+ * This device's crossfade as a slider: all the way left is Off (the default), then 1–12 seconds.
+ * A slim row under the volume, so the volume slider keeps its width.
+ */
 export function CrossfadeControl({ seconds, onChange, tip }: { seconds: number; onChange: (s: number) => void; tip: string }) {
+  const on = seconds > 0
   return (
     <Tip attach text={tip}>
-      <label
-        className={`flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-3 text-sm font-semibold transition ${seconds > 0 ? 'bg-accent/20 text-ink ring-1 ring-accent/40' : 'bg-surface-2 text-muted hover:text-ink'}`}
-        data-testid="crossfade-control"
-        data-seconds={seconds}
-      >
-        <span aria-hidden className="text-base leading-none">⇄</span>
-        <span className="hidden xl:inline">{t.media.crossfade}</span>
-        <select
+      <div className="flex w-full items-center gap-3 px-1" data-testid="crossfade-control" data-seconds={seconds}>
+        <span className={`flex shrink-0 items-center gap-2 text-sm font-semibold ${on ? 'text-ink' : 'text-muted'}`}>
+          <span aria-hidden className="text-base leading-none">⇄</span>
+          {t.media.crossfade}
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={CROSSFADE_MAX}
+          step={1}
           value={seconds}
           onChange={(e) => onChange(Number(e.target.value))}
           aria-label={t.media.crossfade}
-          className="cursor-pointer rounded-lg bg-transparent py-1 text-ink outline-none [&>option]:bg-surface"
-          data-testid="crossfade-select"
-        >
-          {CROSSFADE_CHOICES.map((s) => (
-            <option key={s} value={s}>
-              {s === 0 ? t.media.crossfadeOff : t.media.crossfadeSeconds(s)}
-            </option>
-          ))}
-        </select>
-      </label>
+          aria-valuetext={on ? t.media.crossfadeSeconds(seconds) : t.media.crossfadeOff}
+          className="range-lg min-w-16 flex-1 cursor-pointer"
+          style={{ '--fill': `${(seconds / CROSSFADE_MAX) * 100}%` } as React.CSSProperties}
+          data-testid="crossfade-slider"
+        />
+        <span className={`w-10 shrink-0 text-right text-sm font-bold tabular-nums ${on ? 'text-ink' : 'text-muted'}`} data-testid="crossfade-value">
+          {on ? t.media.crossfadeSeconds(seconds) : t.media.crossfadeOff}
+        </span>
+      </div>
     </Tip>
   )
 }
