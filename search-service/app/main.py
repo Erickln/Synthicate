@@ -19,6 +19,7 @@ from typing import Annotated, Any, TypeVar
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ytmusicapi import YTMusic
 
 from app.config import Settings, get_settings
@@ -109,6 +110,17 @@ def load_account(settings: Settings) -> YTMusic | None:
 
 
 app = FastAPI(title="Synthicate search service", version="1.0.0", lifespan=lifespan)
+
+LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"]
+
+
+def allowed_hosts(settings: Settings) -> list[str]:
+    extra = [h.strip() for h in settings.allowed_hosts.split(",") if h.strip()]
+    return LOOPBACK_HOSTS + extra
+
+
+# Only the backend on this machine calls this service (it holds the YouTube Music login).
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(get_settings()), www_redirect=False)
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorBody},

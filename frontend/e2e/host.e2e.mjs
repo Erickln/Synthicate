@@ -5,7 +5,8 @@
 // the stream looks on Discord.
 import { chromium } from 'playwright-core'
 import { join } from 'node:path'
-import { OUT, activeCode, adminClick as adminClickOn, appErrors, closeOverlays as closeAll, openAdmin, cliGuest, dragTo, findChromium, reporter, sleep, startParty, openPeople, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
+import http from 'node:http'
+import { BASE, OUT, activeCode, adminClick as adminClickOn, appErrors, closeOverlays as closeAll, openAdmin, cliGuest, dragTo, findChromium, reporter, sleep, startParty, openPeople, trackConsole, unlockHostSound, waitFor } from './lib.mjs'
 
 const { fail, check, finish } = reporter('Host view e2e')
 const guest = cliGuest
@@ -28,6 +29,20 @@ let ann, bob
 try {
   // 1. /host starts the party with no confirmation; the QR is hidden until the host shows it
   const code = await startParty(page)
+  if (!process.env.E2E_DEV) {
+    // The production build is served with its security policy (scripts/e2e.sh default mode).
+    const res = await fetch(`${BASE}/host`)
+    const csp = res.headers.get('content-security-policy') ?? ''
+    check(csp.includes("script-src 'self' www.youtube.com") && csp.includes("frame-ancestors 'none'") && res.headers.get('permissions-policy'), 'the app is served with its security policy (CSP, Permissions-Policy)', csp.slice(0, 60))
+    // fetch() can't set Host; node:http can (a DNS-rebinding page's requests carry its own host name).
+    const forged = await new Promise((resolve) => {
+      const u = new URL(`${BASE}/api/health`)
+      http.get({ hostname: u.hostname, port: u.port, path: u.pathname, headers: { host: 'evil.example' } }, (r) => { r.resume(); resolve(r.statusCode) }).on('error', () => resolve(null))
+    })
+    check(forged === 421, 'party mode refuses unknown host names (DNS rebinding)', String(forged))
+    const csrf = await fetch(`${BASE}/api/session/host`, { method: 'POST', headers: { origin: 'https://evil.example' } })
+    check(csrf.status === 403, 'party mode refuses cross-site posts (CSRF)', String(csrf.status))
+  }
   check((await page.locator('[data-testid=join-panel]').count()) === 0, 'QR code is hidden by default')
   await page.keyboard.press('q')
   await page.waitForSelector('[data-testid=join-panel]')

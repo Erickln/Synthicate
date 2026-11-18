@@ -140,6 +140,9 @@ func (a *app) connect() int {
 		say("the login wasn't saved.")
 		return 1
 	}
+	if err := launcher.RestrictToUser(a.path("auth")); err != nil {
+		warn("couldn't make the login private to your Windows user: %v", err)
+	}
 	say("connected. Start Synthicate.exe again: autoplay now follows your account.")
 	return 0
 }
@@ -180,6 +183,9 @@ func (a *app) party() int {
 		set.DiscordClientID = ""
 	}
 	a.set = set
+	if n := len([]rune(set.CohostNickname)); n > 0 && n < server.MinCohostSecret {
+		warn("COHOST_NICKNAME in synthicate.env is short. It works like a password: use %d or more characters.", server.MinCohostSecret)
+	}
 	for _, need := range []string{a.bin("mongod"), a.searchBin()} {
 		if _, err := os.Stat(need); err != nil {
 			say("missing %s. Rebuild the app with ./scripts/build-exe.sh.", need)
@@ -383,6 +389,11 @@ func (a *app) reportAccount(ctx context.Context) {
 		say("YouTube Music account: not connected (Synthicate.exe connect: autoplay from your own taste)")
 		return
 	}
+	// The login is like a password: keep it readable by this Windows user only (also fixes copies
+	// made before this was done).
+	if err := launcher.RestrictToUser(a.path("auth")); err != nil {
+		warn("couldn't make the saved login private to your Windows user: %v", err)
+	}
 	var body struct{ Connected, Valid bool }
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/account", a.set.Ports.Search), nil)
 	client := &http.Client{Timeout: 20 * time.Second}
@@ -558,6 +569,7 @@ var assetRe = regexp.MustCompile(`/assets/[A-Za-z0-9._-]+\.js`)
 // real YouTube Music search comes back through the server.
 func (a *app) selfCheck(ctx context.Context, appURL string) bool {
 	client := &http.Client{Timeout: 30 * time.Second}
+	var lastHeader http.Header
 	get := func(path string) (int, string, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, appURL+path, nil)
 		resp, err := client.Do(req)
@@ -565,6 +577,7 @@ func (a *app) selfCheck(ctx context.Context, appURL string) bool {
 			return 0, "", err
 		}
 		defer resp.Body.Close()
+		lastHeader = resp.Header
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return resp.StatusCode, string(b), nil
 	}
@@ -580,6 +593,7 @@ func (a *app) selfCheck(ctx context.Context, appURL string) bool {
 	check("server health", err == nil && code == 200, fmt.Sprintf("(%d %v)", code, err))
 	code, body, err = get("/host")
 	check("Host page", err == nil && code == 200 && strings.Contains(body, `id="root"`), fmt.Sprintf("(%d)", code))
+	check("security headers (CSP, Permissions-Policy)", lastHeader != nil && strings.Contains(lastHeader.Get("Content-Security-Policy"), "frame-ancestors 'none'") && lastHeader.Get("Permissions-Policy") != "", "")
 	asset := assetRe.FindString(body)
 	code, _, err = get(asset)
 	check("app code", asset != "" && err == nil && code == 200, asset)

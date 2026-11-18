@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
 import { endedOnTime, transitionFade } from '../../lib/crossfade'
+import { TEST_HOOKS } from '../../lib/testHooks'
 import { PlayerState } from '../../lib/playback'
 import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, looksLikeAd, needsSeek, SYNC_INTERVAL_MS, type ListenStatus, type Timeline } from '../../lib/sync'
@@ -200,9 +201,9 @@ export function ListenPlayer({ item, timeline, volume, crossfade = 0 }: { item: 
     setStatusBoth('loading')
   }
 
-  // Dev-only hook for the automated e2e test. Stripped from production builds.
+  // Test hook for the automated e2e tests (see lib/testHooks.ts). Left out of the app's build.
   useEffect(() => {
-    if (!import.meta.env.DEV || !player) return
+    if (!TEST_HOOKS || !player) return
     const w = window as unknown as { __synGuest?: unknown }
     w.__synGuest = {
       currentTime: () => player.currentTime(),

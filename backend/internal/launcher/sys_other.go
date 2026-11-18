@@ -58,3 +58,20 @@ func OpenBrowser(url string) error {
 }
 
 const ExeSuffix = ""
+
+// RestrictToUser makes dir private to the current user.
+func RestrictToUser(dir string) error {
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			_ = os.Chmod(dir+"/"+e.Name(), 0o600)
+		}
+	}
+	return nil
+}

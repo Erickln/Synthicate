@@ -19,12 +19,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORT="${PARTY_PORT:-8090}"
-MONGO_PORT="${PARTY_MONGO_PORT:-27018}"
-SEARCH_PORT="${PARTY_SEARCH_PORT:-8002}"
-# PARTY_INSTANCE=name runs a second, fully separate party (own containers, volume and run dir);
-# used to test this script without touching the real party.
+# PARTY_INSTANCE=name runs a second, fully separate party (own containers, volume, run dir and
+# ports: 18090 / 28018 / 18002 unless set), used to test this script without touching the real party.
 SFX="${PARTY_INSTANCE:+-$PARTY_INSTANCE}"
+if [[ -n "$SFX" ]]; then
+  PORT="${PARTY_PORT:-18090}" MONGO_PORT="${PARTY_MONGO_PORT:-28018}" SEARCH_PORT="${PARTY_SEARCH_PORT:-18002}"
+else
+  PORT="${PARTY_PORT:-8090}" MONGO_PORT="${PARTY_MONGO_PORT:-27018}" SEARCH_PORT="${PARTY_SEARCH_PORT:-8002}"
+fi
 MONGO_CTR="syn-mongo-party$SFX"
 SEARCH_CTR="syn-search-party$SFX"
 VOLUME="synthicate-mongo$SFX"
@@ -236,7 +238,15 @@ fi
 # Leftovers of a party that was force-stopped (terminal closed, killed): its backend may still
 # hold the port and its containers keep theirs. They're ours, so clean them up instead of failing.
 leftovers=0
+# Backends other parties (PARTY_INSTANCE) started: never ours to stop, even if they hold our port.
+others=" "
+for f in "$ROOT"/.party*/backend.pid; do
+  [[ -f "$f" && "$f" != "$RUN_DIR/backend.pid" ]] && others+="$(tr '\n' ' ' <"$f") "
+done
 for pid in $(cat "$RUN_DIR/backend.pid" 2>/dev/null || true) $(port_pids "$PORT"); do
+  if [[ "$others" == *" $pid "* ]] && kill -0 "$pid" 2>/dev/null; then
+    die "port $PORT is used by another running party (pid $pid). Stop it first, or use other ports (PARTY_PORT=…)."
+  fi
   if [[ "$(proc_cmd "$pid")" == "$ROOT/backend/bin/server"* ]]; then
     kill_wait "$pid"
     leftovers=1
@@ -354,6 +364,11 @@ if [[ -f "$ROOT/party.local.env" ]]; then
     esac
   done < <(grep -E '^[A-Z_]+=' "$ROOT/party.local.env" || true)
   log "loaded party.local.env"
+  cohost="$(grep -E '^COHOST_NICKNAME=' "$ROOT/party.local.env" | tail -1 | cut -d= -f2- | tr -d '\r"' || true)"
+  if [[ -n "$cohost" && ${#cohost} -lt 10 ]]; then
+    warn "COHOST_NICKNAME is short. It works like a password (anyone who guesses it gets host powers): use 10 or more characters."
+  fi
+  unset cohost
 fi
 # Starts the backend (current PUBLIC_URL, bind address and extra origin) and waits until healthy.
 start_backend() {

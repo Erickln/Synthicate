@@ -75,10 +75,19 @@ export function trackConsole(page, sink) {
   // Keep the source URL so messages from YouTube's player iframe can be told apart from ours.
   page.on('console', (m) => { if (m.type() === 'error') sink.push(`${m.text()} @ ${m.location()?.url ?? ''}`) })
   page.on('pageerror', (e) => sink.push(String(e)))
+  // Anything our own Content-Security-Policy blocks on our pages is a bug (YouTube's player
+  // iframe has its own policy; its reports don't reach our document).
+  page.addInitScript(() => {
+    if (window !== window.top) return // init scripts also run inside YouTube's player frame (its own policy)
+    window.addEventListener('securitypolicyviolation', (e) => {
+      console.error(`SYN-CSP violation: ${e.violatedDirective} blocked ${e.blockedURI || '(inline)'}`)
+    })
+  })
 }
 
+// Our errors: everything except noise from YouTube's player and ads — but CSP violations always count.
 export const appErrors = (errors) =>
-  errors.filter((e) => !/youtube|doubleclick|googlevideo|ERR_BLOCKED|favicon|Failed to load resource/i.test(e))
+  errors.filter((e) => e.startsWith('SYN-CSP') || !/youtube|doubleclick|googlevideo|ERR_BLOCKED|favicon|Failed to load resource/i.test(e))
 
 /** Ends the running party, if any (single-room mode: suites must not inherit each other's party). */
 export async function endActiveParty() {
@@ -114,6 +123,7 @@ export async function unlockHostSound(page) {
 
 /** Drags `source` onto `target` with real mouse moves (dnd-kit listens to pointer events). */
 export async function dragTo(page, source, target) {
+  await page.bringToFront() // a background tab's timers are throttled (see the end of this helper)
   await source.scrollIntoViewIfNeeded()
   const s = await source.boundingBox()
   const t = await target.boundingBox()
@@ -126,6 +136,9 @@ export async function dragTo(page, source, target) {
   await page.mouse.move(t.x + t.width / 2, t.y + t.height * 0.35, { steps: 25 })
   await sleep(200)
   await page.mouse.up()
+  // dnd-kit swallows clicks until 50 ms after a drop (so the drop itself doesn't click anything).
+  // In a busy headless browser that timer can run late; a person never clicks that fast.
+  await sleep(300)
 }
 
 // Host and moderator controls are inline under Now Playing (`controls-panel`); the people list

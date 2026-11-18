@@ -42,7 +42,9 @@ func newStaticRouter(t *testing.T) http.Handler {
 
 func get(h http.Handler, method, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+	req := httptest.NewRequest(method, path, nil)
+	req.Host = "localhost:8090" // the host page's own address (party mode allows only known hosts)
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -129,6 +131,7 @@ func TestHostOnlyRooms(t *testing.T) {
 	})
 	req := func(method, path string, hdr map[string]string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
+		r.Host = "localhost:8090"
 		for k, v := range hdr {
 			r.Header.Set(k, v)
 		}
@@ -197,6 +200,7 @@ func TestSessionEndpoints(t *testing.T) {
 		t.Fatalf("active: %d %s", rec.Code, rec.Body)
 	}
 	r := httptest.NewRequest("POST", "/api/session/host", nil)
+	r.Host = "localhost:8090" // (the tunnel's host name is allowed when PUBLIC_URL is set)
 	r.Header.Set("CF-Connecting-IP", "203.0.113.9")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
@@ -208,5 +212,85 @@ func TestSessionEndpoints(t *testing.T) {
 		if rec := get(h, "POST", "/api/session/host"); rec.Code != 200 {
 			t.Fatalf("claim %d: %d", i, rec.Code)
 		}
+	}
+}
+
+func TestPartyModeRefusesUnknownHostsAndCrossSitePosts(t *testing.T) {
+	e := newEnv(t)
+	fs := &fakeSessions{}
+	h := NewRouter(Deps{
+		Rooms: e.rooms, Search: e.search, PingMongo: func(context.Context) error { return nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Sessions: fs, HostOnlyRooms: true,
+		PublicURL: "https://abc-def.trycloudflare.com", AllowedOrigins: []string{"https://abc-def.trycloudflare.com", "http://localhost:8090", "http://172.20.1.5:8090"},
+		AllowedHosts: []string{"party.example.org"},
+	})
+	do := func(method, host, path string, hdr map[string]string) int {
+		r := httptest.NewRequest(method, path, nil)
+		r.Host = host
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	tunnel := map[string]string{"CF-Connecting-IP": "203.0.113.7"}
+	for host, want := range map[string]int{
+		"localhost:8090": 200, "127.0.0.1:8090": 200, "[::1]:8090": 200, "172.20.1.5:8090": 200, "party.example.org": 200,
+		"evil.example:8090": 421, "localhost.evil.example": 421,
+	} {
+		if got := do("GET", host, "/api/health", nil); got != want {
+			t.Errorf("GET health with Host %q: %d, want %d", host, got, want)
+		}
+	}
+	if got := do("GET", "abc-def.trycloudflare.com", "/api/health", tunnel); got != 200 {
+		t.Errorf("through the tunnel: %d", got)
+	}
+	// DNS rebinding: a page on evil.example whose name now points at 127.0.0.1.
+	if got := do("POST", "evil.example:8090", "/api/session/host", map[string]string{"Origin": "http://evil.example:8090"}); got != 421 || fs.claims != 0 {
+		t.Fatalf("rebinding claim: %d (claims %d)", got, fs.claims)
+	}
+	// CSRF: a page elsewhere posting to the real local address.
+	for _, hdr := range []map[string]string{{"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}} {
+		if got := do("POST", "localhost:8090", "/api/session/host", hdr); got != 403 || fs.claims != 0 {
+			t.Fatalf("cross-site claim %v: %d (claims %d)", hdr, got, fs.claims)
+		}
+		if got := do("POST", "localhost:8090", "/api/rooms", hdr); got != 403 {
+			t.Fatalf("cross-site create %v: %d", hdr, got)
+		}
+	}
+	// The host page itself (same origin, or no Origin from a script/CLI) still works.
+	for _, hdr := range []map[string]string{{"Origin": "http://localhost:8090", "Sec-Fetch-Site": "same-origin"}, nil} {
+		if got := do("POST", "localhost:8090", "/api/session/host", hdr); got != 200 {
+			t.Fatalf("own claim %v: %d", hdr, got)
+		}
+	}
+}
+
+func TestHostAllowlistOnlyInPartyMode(t *testing.T) {
+	e := newEnv(t)
+	r := httptest.NewRequest("GET", "/api/health", nil)
+	r.Host = "dev-box.lan:8080"
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, r)
+	if rec.Code != 200 {
+		t.Fatalf("dev/server mode answers any host: %d", rec.Code)
+	}
+}
+
+func TestStaticPagesCarryTheSecurityPolicy(t *testing.T) {
+	h := newStaticRouter(t)
+	for _, path := range []string{"/", "/host", "/assets/index-abc123.js"} {
+		rec := get(h, "GET", path)
+		csp := rec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self' www.youtube.com") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "object-src 'none'") {
+			t.Fatalf("%s: CSP = %q", path, csp)
+		}
+		if rec.Header().Get("Permissions-Policy") == "" || rec.Header().Get("Referrer-Policy") != "strict-origin-when-cross-origin" {
+			t.Fatalf("%s: headers %v", path, rec.Header())
+		}
+	}
+	if rec := get(h, "GET", "/api/health"); rec.Header().Get("Content-Security-Policy") != "" {
+		t.Fatal("API responses don't need the page policy")
 	}
 }

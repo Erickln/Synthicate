@@ -183,3 +183,22 @@ func TestHTTPOK(t *testing.T) {
 		t.Fatal("HTTPOK")
 	}
 }
+
+func TestRestrictToUser(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "auth")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "browser.json")
+	if err := os.WriteFile(f, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestrictToUser(dir); err != nil {
+		t.Fatal(err)
+	}
+	di, _ := os.Stat(dir)
+	fi, _ := os.Stat(f)
+	if di.Mode().Perm() != 0o700 || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("modes: dir %v file %v", di.Mode().Perm(), fi.Mode().Perm())
+	}
+}

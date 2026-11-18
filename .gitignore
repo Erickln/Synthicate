@@ -17,6 +17,7 @@ coverage.out
 # Node
 node_modules/
 dist/
+dist-e2e/
 
 # Editors / OS
 .vscode/

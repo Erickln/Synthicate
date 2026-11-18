@@ -22,7 +22,7 @@ This builds the app, starts everything, opens a temporary public link through a 
 ```
 
 1. The Host page opens and the party starts by itself. If you see **"Click anywhere for sound"**, click once: browsers require it.
-2. Friends open the **"Friends join at"** link or scan the QR code. No room code is needed. They hear the music on their own device unless they press **"Do not listen on this device"**, and each device has its own volume.
+2. Friends open the **"Friends join at"** link or scan the QR code. No room code is needed. They hear the music on their own device (the volume slider or mute silences it), and each device has its own volume.
 3. Optionally share the Host tab on Discord (Go Live). Friends listening on their own device should mute the stream.
 4. Press **Ctrl-C** in the terminal to stop everything.
 
@@ -75,10 +75,10 @@ See [CLAUDE.md](CLAUDE.md) for the architecture, the WebSocket contract, and eve
 
 ```bash
 ./scripts/dev.sh   # dev stack with hot reload (Vite on :5173)
-./scripts/e2e.sh   # automated browser tests (Host + Guest)
+./scripts/e2e.sh   # automated browser tests (host, guest, layout, extras) on the production build
 ```
 
-CI (GitHub Actions) runs the Go, Python and frontend test suites on every push. The browser e2e suite can be started manually from the Actions tab.
+CI (GitHub Actions) runs the Go, Python and frontend test suites on every push, checks that the Windows app builds, and scans the dependencies for known vulnerabilities (govulncheck, pip-audit, npm audit). The browser e2e suite can be started manually from the Actions tab.
 
 ## License
 
@@ -123,7 +123,21 @@ Put a secret nickname in `party.local.env` (gitignored; copy `party.env.example`
 COHOST_NICKNAME=your-secret-name
 ```
 
-Anyone who joins with that nickname gets **full host controls** on their own device: skip, pause, restart, lock, clear queue, music videos, import, promote moderators and end the party. Others see them as **Host** (Co-host badge), never the secret name. Anyone who learns the name gets control, so keep it private.
+Anyone who joins with that nickname gets **full host controls** on their own device: skip, pause, restart, lock, clear queue, music videos, import, promote moderators and end the party. Others see them as **Host** (Co-host badge), never the secret name. Anyone who learns the name gets control, so keep it private and **use 10 or more characters**: it works like a password (`party.sh` and the Windows app warn when it's shorter). Guessing is slowed down: each person can only connect about once every 3 seconds through the public link.
+
+## Security
+
+- **Only this PC runs the party:**
+  - Starting a party and getting the host controls only work from this PC, never through the public link.
+  - The app only answers to its own addresses (`localhost`, the public link), and refuses requests other websites make in your browser. A malicious page you have open can't take over the host.
+- **Guests:**
+  - Each person (network address) can open about 10 connections at once, then one every 3 seconds, so nobody can flood the room with fake guests or guess the co-host name quickly.
+  - Nicknames can't contain invisible or direction-changing characters, and only the real host and co-host can appear as "Host".
+- **The pages:**
+  - They carry a strict Content-Security-Policy (only the app's own code plus the YouTube player).
+  - Song links and art come from YouTube Music, never from other guests.
+- **Secrets stay local:** `party.local.env`, `search-service/.auth/` and the Windows app's `auth\` (readable only by your Windows user) never leave this PC. Never paste a login into a chat.
+- **CI checks:** every change is scanned for known vulnerabilities in the Go, Python and app dependencies.
 
 ## Upgrading from DemocraJam
 The project is now called **Synthicate**. After updating, the old Docker pieces aren't used anymore and can be removed:

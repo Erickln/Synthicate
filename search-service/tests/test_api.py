@@ -196,7 +196,7 @@ def make_client():
         main_mod._pool_cache.update(at=0.0, pool=[])
         main_mod._account_cache.update(at=0.0, valid=None)
         main_mod._lyrics_cache.clear()
-        return TestClient(app, raise_server_exceptions=False)
+        return TestClient(app, raise_server_exceptions=False, base_url="http://127.0.0.1")
 
     yield _make
     app.dependency_overrides.clear()
@@ -662,10 +662,25 @@ def test_simultaneous_lyrics_requests_share_one_lookup(make_client, monkeypatch)
 
     async def burst():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             return await asyncio.gather(*[client.get("/lyrics", params={"videoId": "tttttttttt1"}) for _ in range(5)])
 
     responses = asyncio.run(burst())
     assert [r.status_code for r in responses] == [200] * 5
     assert len([x for x in fake.calls if x[0] == "lyrics"]) == 1
     assert not main_mod._lyrics_inflight
+
+
+def test_only_answers_to_this_machine(make_client):
+    c = make_client(FakeYTMusic())
+    assert c.get("/health").status_code == 200
+    assert c.get("/health", headers={"host": "localhost:8002"}).status_code == 200
+    # A web page reaching the service through DNS rebinding carries its own host name.
+    assert c.get("/account", headers={"host": "evil.example:8002"}).status_code == 400
+    assert c.post("/rate", json={"videoId": "aaaaaaaaaaa", "rating": "LIKE"}, headers={"host": "evil.example"}).status_code == 400
+
+
+def test_allowed_hosts_setting():
+    from app.main import allowed_hosts
+
+    assert allowed_hosts(Settings(allowed_hosts=" search.internal , ")) == ["localhost", "127.0.0.1", "::1", "[::1]", "search.internal"]

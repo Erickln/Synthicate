@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # Optional YouTube Music sign-in (browser headers file from `ytmusicapi browser`, made by
     # scripts/connect-ytmusic.sh). Enables personalized radio, /foryou and private playlists.
     ytm_auth_file: str = ""
+    # Extra host names this service answers to (comma-separated); loopback is always allowed.
+    # Anything else gets 400, so a web page can't reach it through DNS rebinding.
+    allowed_hosts: str = ""
 
 
 @lru_cache

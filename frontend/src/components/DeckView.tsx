@@ -7,7 +7,7 @@ export function DeckView({ view, onStateChange, onError }: { view: DeckViewState
   return [0, 1].map((i) =>
     view.mounted[i] ? (
       <div
-        key={i}
+        key={`${i}-${view.epoch}`}
         className={`absolute inset-0 transition-opacity ${view.shown === i ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
         style={{ transitionDuration: `${view.fading ? view.fadeMs : 0}ms` }}
         data-testid="player-deck"

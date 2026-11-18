@@ -28,6 +28,9 @@ type Config struct {
 	BindAddr  string // interface to listen on (empty: all). Party mode uses 127.0.0.1
 	// HostOnlyRooms: only requests that did not come through a proxy/tunnel may create rooms.
 	HostOnlyRooms bool
+	// AllowedHosts: extra host names the party answers to (ALLOWED_HOSTS; loopback, PUBLIC_URL and
+	// ALLOWED_ORIGINS hosts are always allowed in party mode).
+	AllowedHosts []string
 
 	// WebSocket hub
 	AllowedOrigins    []string
@@ -61,6 +64,7 @@ func Load() (Config, error) {
 		PublicURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
 		BindAddr:      strings.TrimSpace(os.Getenv("BIND_ADDR")),
 		HostOnlyRooms: boolean("HOST_ONLY_ROOMS", false),
+		AllowedHosts:  list("ALLOWED_HOSTS"),
 
 		AllowedOrigins:    list("ALLOWED_ORIGINS"),
 		HostGrace:         dur("HOST_GRACE", 3*time.Second, &errs),

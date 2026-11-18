@@ -8,6 +8,12 @@ import { fadeGains, START_TIMEOUT_MS } from '../lib/crossfade'
 import { iframeAlive, makeSafe, type RawPlayer, type SafePlayer } from './player'
 
 const RAMP_TICK_MS = 100
+/** The watchdog (see useDecks) checks often at first, then keeps trying slowly, forever. */
+const WATCHDOG_FAST_MS = 8000
+const WATCHDOG_SLOW_MS = 30000
+const WATCHDOG_FAST_FOR_MS = 60000
+/** A recreated player gets this long to come up before it's recreated again. */
+const RECREATE_AFTER_MS = 20000
 
 interface Options {
   /** The owner's ref to the active deck's player (kept up to date by the decks). */
@@ -143,6 +149,39 @@ export function useDecks({ playerRef, enabled, applyGain, onActiveReady }: Optio
   const isCurrent = useCallback((e: YouTubeEvent<number>) => playerRef.current?.raw === (e.target as unknown), [playerRef])
   const gain = useCallback(() => gainRef.current, [])
 
+  // Watchdog: the YouTube player library loads its API script once and never retries. If that
+  // request fails (a network blip while the page opens), no player ever starts and the party is
+  // silent until someone reloads. So while the active player isn't ready: load the API script
+  // again (the library's pending players start when it arrives), and if the API is there but the
+  // player still didn't come up, recreate the player.
+  const [epoch, setEpoch] = useState(0)
+  useEffect(() => {
+    if (player) return
+    const since = Date.now()
+    let lastRecreate = since
+    let timer: ReturnType<typeof setTimeout>
+    const check = () => {
+      if (playerRef.current) return
+      const now = Date.now()
+      const yt = (window as unknown as { YT?: { Player?: unknown } }).YT
+      if (typeof yt?.Player !== 'function') {
+        console.warn('The YouTube player API did not load; trying again')
+        const script = document.createElement('script')
+        script.src = 'https://www.youtube.com/iframe_api'
+        script.async = true
+        document.head.appendChild(script)
+      } else if (now - lastRecreate >= RECREATE_AFTER_MS) {
+        console.warn('The YouTube player did not start; recreating it')
+        lastRecreate = now
+        setEpoch((e) => e + 1)
+        return // the new player's own watchdog run takes over
+      }
+      timer = setTimeout(check, now - since < WATCHDOG_FAST_FOR_MS ? WATCHDOG_FAST_MS : WATCHDOG_SLOW_MS)
+    }
+    timer = setTimeout(check, WATCHDOG_FAST_MS)
+    return () => clearTimeout(timer)
+  }, [player, playerRef, epoch])
+
   // The second deck only exists while crossfade is on (or still holds the active/outgoing song).
   const mounted = [true, enabled || active === 1 || fading]
   const secondMounted = mounted[1]
@@ -156,7 +195,7 @@ export function useDecks({ playerRef, enabled, applyGain, onActiveReady }: Optio
     if (!secondMounted) decksRef.current[1] = null
   }, [secondMounted])
 
-  const view: DeckViewState = { mounted, ready, shown, active, fading, fadeMs, onReady }
+  const view: DeckViewState = { mounted, ready, shown, active, fading, fadeMs, epoch, onReady }
   return {
     player,
     isCurrent,
@@ -170,6 +209,8 @@ export function useDecks({ playerRef, enabled, applyGain, onActiveReady }: Optio
 }
 
 export interface DeckViewState {
+  /** Bumped by the watchdog to recreate a player that never came up. */
+  epoch: number
   mounted: boolean[]
   ready: boolean[]
   shown: number

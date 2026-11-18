@@ -26,6 +26,11 @@ var (
 	maxNickname    = 24
 )
 
+// Names only the real host and co-host may appear with; a guest choosing one shows as "Guest".
+var reservedNicknames = map[string]bool{"host": true, "co-host": true, "cohost": true, "co host": true}
+
+func reservedNickname(name string) bool { return reservedNicknames[strings.ToLower(name)] }
+
 var guestIDRe = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 
 // Client is one WebSocket connection.
@@ -177,9 +182,12 @@ func drain(conn *websocket.Conn) {
 	}
 }
 
+// sanitizeNickname drops control and invisible formatting characters (zero-width spaces, text
+// direction overrides that could make a name look like someone else's), collapses spaces and
+// limits the length.
 func sanitizeNickname(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

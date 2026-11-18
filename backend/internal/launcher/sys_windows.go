@@ -3,8 +3,10 @@
 package launcher
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -117,3 +119,18 @@ func OpenBrowser(url string) error {
 
 // ExeSuffix is added to helper program names.
 const ExeSuffix = ".exe"
+
+// RestrictToUser makes dir (and what's in it) readable by the current Windows user only, e.g. the
+// saved YouTube Music login (os.Chmod does nothing on Windows; the folder inherits "Users: read").
+func RestrictToUser(dir string) error {
+	u, err := user.Current()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", u.Username+":(OI)(CI)F", "/T", "/Q")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

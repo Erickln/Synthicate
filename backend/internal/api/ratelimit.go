@@ -2,14 +2,14 @@ package api
 
 import (
 	"math"
-	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/Erickln/Synthicate/backend/internal/httpsec"
 )
 
 // RateLimiter keeps one token bucket per client IP.
@@ -85,22 +85,5 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// ClientIP returns the caller's IP. The backend is only reachable through Nginx/cloudflared,
-// which set these headers; it must not be exposed directly.
-func ClientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
-		return ip
-	}
-	if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
-		return ip
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if ip := strings.TrimSpace(strings.Split(xff, ",")[0]); ip != "" {
-			return ip
-		}
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
+// ClientIP returns the caller's IP (see httpsec.ClientIP).
+func ClientIP(r *http.Request) string { return httpsec.ClientIP(r) }

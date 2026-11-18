@@ -18,6 +18,9 @@ import (
 	"github.com/Erickln/Synthicate/backend/internal/store"
 )
 
+// MinCohostSecret: a shorter COHOST_NICKNAME gets a startup warning (it works like a password).
+const MinCohostSecret = 10
+
 // Options are extras for embedding the server.
 type Options struct {
 	// Static serves the app (e.g. the copy built into the Windows app); overrides cfg.StaticDir.
@@ -66,6 +69,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	logger.Info("autoplay", "source", cfg.AutoplaySource, "cohostName", cfg.CohostNickname != "")
+	if n := len([]rune(cfg.CohostNickname)); n > 0 && n < MinCohostSecret {
+		logger.Warn("COHOST_NICKNAME is short: it works like a password, use 10 or more characters")
+	}
 	sessions := hub.NewSessions(wsHub, rooms)
 	static := opts.Static
 	if static == nil && cfg.StaticDir != "" {
@@ -78,18 +84,20 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 		logger.Info("public URL", "url", cfg.PublicURL)
 	}
 	handler := api.NewRouter(api.Deps{
-		Rooms:         rooms,
-		WS:            wsHub.Handler(),
-		Static:        static,
-		Sessions:      sessions,
-		Presence:      sessions,
-		Lyrics:        searchClient,
-		Catalog:       searchClient,
-		PublicURL:     cfg.PublicURL,
-		HostOnlyRooms: cfg.HostOnlyRooms,
-		Search:        searchClient,
-		PingMongo:     func(ctx context.Context) error { return store.Ping(ctx, client) },
-		Logger:        logger,
+		Rooms:          rooms,
+		WS:             wsHub.Handler(),
+		Static:         static,
+		Sessions:       sessions,
+		Presence:       sessions,
+		Lyrics:         searchClient,
+		Catalog:        searchClient,
+		PublicURL:      cfg.PublicURL,
+		HostOnlyRooms:  cfg.HostOnlyRooms,
+		AllowedOrigins: cfg.AllowedOrigins,
+		AllowedHosts:   cfg.AllowedHosts,
+		Search:         searchClient,
+		PingMongo:      func(ctx context.Context) error { return store.Ping(ctx, client) },
+		Logger:         logger,
 	})
 
 	srv := &http.Server{

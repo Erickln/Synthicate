@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/Erickln/Synthicate/backend/internal/httpsec"
 	"github.com/Erickln/Synthicate/backend/internal/room"
 )
 
@@ -135,6 +135,7 @@ type Hub struct {
 	opts     Options
 	log      *slog.Logger
 	upgrader websocket.Upgrader
+	guard    *connGuard // per-IP WebSocket limits for tunnel visitors
 
 	// forYouOffUntil (unix ns): no account connected; use song radio until then.
 	forYouOffUntil atomic.Int64
@@ -148,6 +149,7 @@ type Hub struct {
 func New(store Store, radio Radio, opts Options) *Hub {
 	opts.defaults()
 	h := &Hub{store: store, radio: radio, opts: opts, log: opts.Logger, rooms: map[string]*RoomHub{}}
+	h.guard = newConnGuard()
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 4096,
@@ -296,17 +298,5 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 }
 
 func (h *Hub) checkOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true // non-browser client (CLI, tests); browsers always send Origin
-	}
-	if len(h.opts.AllowedOrigins) > 0 {
-		for _, o := range h.opts.AllowedOrigins {
-			if strings.EqualFold(strings.TrimRight(o, "/"), origin) {
-				return true
-			}
-		}
-		return false
-	}
-	return sameHost(origin, r.Host)
+	return httpsec.OriginAllowed(r, h.opts.AllowedOrigins) // no Origin: a non-browser client (CLI, tests)
 }

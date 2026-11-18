@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Erickln/Synthicate/backend/internal/httpsec"
 	"github.com/Erickln/Synthicate/backend/internal/hub"
 	"github.com/Erickln/Synthicate/backend/internal/room"
 )
@@ -60,7 +61,14 @@ type Deps struct {
 	Sessions  SessionService
 	PublicURL string // public base URL for join links/QR (e.g. the quick-tunnel URL); optional
 	// HostOnlyRooms: requests that arrived through a proxy/tunnel can't create rooms (party mode).
+	// It also turns on the Host-name allowlist (DNS rebinding protection).
 	HostOnlyRooms bool
+	// AllowedOrigins: browser origins that may POST (CSRF) — the same list the WebSocket hub uses.
+	// Empty: same host only.
+	AllowedOrigins []string
+	// AllowedHosts: extra host names the server answers to in party mode (besides loopback and the
+	// hosts of PublicURL and AllowedOrigins).
+	AllowedHosts []string
 
 	// Optional overrides (tests). Zero values use production defaults.
 	CreateLimiter *RateLimiter
@@ -93,6 +101,9 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(s.logRequests)
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeaders)
+	if d.HostOnlyRooms {
+		r.Use(s.hostAllowlist(partyHosts(d)))
+	}
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if d.Static != nil && !strings.HasPrefix(req.URL.Path, "/api/") && req.URL.Path != "/ws" {
@@ -111,13 +122,13 @@ func NewRouter(d Deps) http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", s.health)
 		r.Get("/config", s.config)
-		r.With(d.CreateLimiter.Middleware).Post("/rooms", s.createRoom)
+		r.With(d.CreateLimiter.Middleware, s.sameSite).Post("/rooms", s.createRoom)
 		r.Get("/rooms/{code}", s.getRoom)
 		if d.Sessions != nil {
 			r.Get("/session", s.getSession)
 			// Not rate-limited: a claim creates at most one party, and in party mode only this PC may
 			// claim at all. A host who refreshes a few times must never be locked out.
-			r.Post("/session/host", s.claimHost)
+			r.With(s.sameSite).Post("/session/host", s.claimHost)
 		}
 		r.With(d.SearchLimiter.Middleware).Get("/search", s.search)
 		if d.Presence != nil {
@@ -145,25 +156,56 @@ func (s *server) logRequests(next http.Handler) http.Handler {
 	})
 }
 
-// securityHeaders: no MIME sniffing, and our pages can't be framed by other sites (clickjacking).
-// Referrer-Policy stays at the browser default: YouTube's player needs the referrer (error 153).
+// securityHeaders: no MIME sniffing, our pages can't be framed by other sites (clickjacking), no
+// camera/mic/location/payment access. Referrer-Policy is the browser default, set explicitly:
+// YouTube's player needs the referrer's origin (error 153 without it).
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		next.ServeHTTP(w, r)
 	})
 }
 
-// viaProxy reports whether a request came through a proxy or tunnel. cloudflared always adds
-// these headers and remote clients can't strip them, so their absence means a direct local request.
-func viaProxy(r *http.Request) bool {
-	for _, h := range []string{"CF-Connecting-IP", "Cf-Ray", "X-Forwarded-For", "X-Real-IP", "Forwarded"} {
-		if r.Header.Get(h) != "" {
-			return true
-		}
+func viaProxy(r *http.Request) bool { return httpsec.ViaProxy(r) }
+
+// partyHosts are the host names the party answers to: this PC, the public link, and the origins
+// allowed to connect (e.g. the WSL address fallback).
+func partyHosts(d Deps) []string {
+	hosts := append([]string{}, httpsec.Loopback...)
+	hosts = append(hosts, httpsec.HostsFromURLs(d.PublicURL)...)
+	hosts = append(hosts, httpsec.HostsFromURLs(d.AllowedOrigins...)...)
+	return append(hosts, d.AllowedHosts...)
+}
+
+// hostAllowlist refuses requests for any other host name. A web page the host has open can't
+// reach the party through DNS rebinding (its requests carry the attacker's host name).
+func (s *server) hostAllowlist(allowed []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !httpsec.HostAllowed(r.Host, allowed) {
+				s.Logger.Warn("refused a request for an unknown host name", "host", r.Host)
+				writeError(w, http.StatusMisdirectedRequest, "misdirected_request", "unknown host")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
-	return false
+}
+
+// sameSite refuses state-changing requests a browser sent from another site (CSRF): e.g. a page
+// the host has open posting to http://localhost:8090/api/session/host.
+func (s *server) sameSite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if httpsec.CrossSite(r, s.AllowedOrigins) {
+			s.Logger.Warn("refused a cross-site request", "path", r.URL.Path)
+			writeError(w, http.StatusForbidden, "cross_site", "cross-site requests are not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) canCreateRoom(r *http.Request) bool {

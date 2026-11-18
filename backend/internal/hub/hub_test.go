@@ -814,6 +814,9 @@ func TestSanitizeNickname(t *testing.T) {
 		"two   spaces":          "two spaces",
 		strings.Repeat("x", 40): strings.Repeat("x", 24),
 		"ñandú 🎵 " + strings.Repeat("é", 30): "ñandú 🎵 " + strings.Repeat("é", 16), // 24 runes, not bytes
+		"Ho\u200bst":      "Host", // zero-width space
+		"\u202eNNA":       "NNA",  // right-to-left override
+		"a\u2066b\ufeffc": "abc",  // isolate + BOM
 	}
 	for in, want := range cases {
 		if got := sanitizeNickname(in); got != want {
@@ -1801,4 +1804,104 @@ func TestPlayedListAddAgainAndPlaySong(t *testing.T) {
 	g.expectHistory("s2 joined Played", func(p HistoryPayload) bool { return len(p.Items) == 2 && p.Items[1].Song.Title == "Song s2" })
 	h.send(TypeHostPlaySong, PlaySongPayload{VideoID: song("zz").VideoID}, "")
 	h.expectError(room.CodeItemNotFound)
+}
+
+func TestGuestsCannotUseTheHostsName(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.CohostNickname = "the real secret" })
+	for i, name := range []string{"Host", "  host ", "CO-HOST", "Ho\u200bst"} {
+		g := e.dialRaw(name)
+		g.send(TypeJoinRoom, JoinPayload{GuestID: fmt.Sprintf("guest-spoof-%04d", i), Nickname: name}, "")
+		var j JoinedPayload
+		g.expectPayload(TypeJoined, &j)
+		g.publicID = j.PublicID
+		var r RosterPayload
+		g.expectPayload(TypeRoster, &r)
+		for _, u := range r.Users {
+			if u.PublicID == g.publicID && (u.Nickname != "Guest" || u.Role != RoleGuest) {
+				t.Fatalf("%q shows as %q (%s)", name, u.Nickname, u.Role)
+			}
+		}
+		g.conn.Close()
+	}
+	co := e.dialRaw("cohost")
+	co.send(TypeJoinRoom, JoinPayload{GuestID: "guest-cohost-0000", Nickname: "The Real Secret"}, "")
+	var cj JoinedPayload
+	co.expectPayload(TypeJoined, &cj)
+	co.publicID = cj.PublicID
+	var r RosterPayload
+	co.expectPayload(TypeRoster, &r)
+	found := false
+	for _, u := range r.Users {
+		found = found || (u.PublicID == co.publicID && u.Nickname == CohostDisplayName && u.Role == RoleCohost)
+	}
+	if !found {
+		t.Fatalf("the real co-host still shows as Host: %+v", r.Users)
+	}
+}
+
+func TestConnGuard(t *testing.T) {
+	g := newConnGuard()
+	now := time.Now()
+	for i := 0; i < connBurst; i++ {
+		if r := g.acquire("1.2.3.4", now); r != "" {
+			t.Fatalf("connection %d refused: %s", i, r)
+		}
+	}
+	if r := g.acquire("1.2.3.4", now); r != CodeRateLimited {
+		t.Fatalf("burst over: %q", r)
+	}
+	if r := g.acquire("5.6.7.8", now); r != "" {
+		t.Fatalf("another person: %q", r)
+	}
+	// Later, the rate allows more, but never more than connMaxPerIP open at once.
+	later := now.Add(time.Hour)
+	for i := connBurst; i < connMaxPerIP; i++ {
+		if r := g.acquire("1.2.3.4", later.Add(time.Duration(i)*connRateEvery)); r != "" {
+			t.Fatalf("connection %d refused: %s", i, r)
+		}
+	}
+	if r := g.acquire("1.2.3.4", later.Add(time.Hour)); r != "too_many_connections" {
+		t.Fatalf("cap: %q", r)
+	}
+	g.release("1.2.3.4", later.Add(time.Hour))
+	if r := g.acquire("1.2.3.4", later.Add(2*time.Hour)); r != "" {
+		t.Fatalf("after a release: %q", r)
+	}
+}
+
+func TestTunnelVisitorsAreLimitedButTheHostPCIsNot(t *testing.T) {
+	oldEvery, oldBurst, oldMax := connRateEvery, connBurst, connMaxPerIP
+	connRateEvery, connBurst, connMaxPerIP = time.Hour, 3, 3
+	defer func() { connRateEvery, connBurst, connMaxPerIP = oldEvery, oldBurst, oldMax }()
+	e := newEnv(t)
+	tunnel := http.Header{"CF-Connecting-IP": {"203.0.113.50"}, "Cf-Ray": {"x"}}
+	var conns []*websocket.Conn
+	for i := 0; i < 3; i++ {
+		c, _, err := websocket.DefaultDialer.Dial(e.wsURL(), tunnel)
+		if err != nil {
+			t.Fatalf("tunnel dial %d: %v", i, err)
+		}
+		conns = append(conns, c)
+	}
+	_, resp, err := websocket.DefaultDialer.Dial(e.wsURL(), tunnel)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("4th tunnel connection: err=%v resp=%v", err, resp)
+	}
+	// Another person through the tunnel, and the host PC (no proxy headers), are unaffected.
+	other := http.Header{"CF-Connecting-IP": {"198.51.100.7"}}
+	if c, _, err := websocket.DefaultDialer.Dial(e.wsURL(), other); err != nil {
+		t.Fatalf("another visitor: %v", err)
+	} else {
+		c.Close()
+	}
+	for i := 0; i < 6; i++ {
+		c, _, err := websocket.DefaultDialer.Dial(e.wsURL(), nil)
+		if err != nil {
+			t.Fatalf("host PC dial %d: %v", i, err)
+		}
+		c.Close()
+	}
+	for _, c := range conns {
+		c.Close()
+	}
 }

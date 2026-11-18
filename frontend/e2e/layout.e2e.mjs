@@ -153,6 +153,19 @@ try {
   check(await noHScroll(guest), 'guest 390×844: no horizontal scroll')
   await guest.screenshot({ path: join(OUT, 'layout-guest-390.png'), fullPage: true })
 
+  // A network blip while the page opens: the YouTube player API script fails once. The player
+  // must still come up (the watchdog loads the API again), not stay silent until a reload.
+  const blipCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  let blocked = 0
+  await blipCtx.route(/www\.youtube\.com\/iframe_api/, (r) => (blocked++ === 0 ? r.abort('internetdisconnected') : r.continue()))
+  const blip = await blipCtx.newPage()
+  await blip.goto(`${process.env.BASE}/`)
+  await blip.fill('[data-testid=nickname-input]', 'Blip')
+  await blip.click('[data-testid=nickname-save]')
+  const recovered = await waitFor(async () => (await blip.locator('[data-testid=listen-player] [data-testid=player-deck][data-ready=true]').count()) > 0, 40000)
+  check(blocked >= 2 && recovered, 'the player recovers when the YouTube API fails to load once', `${blocked} API requests, ready=${recovered}`)
+  await blipCtx.close()
+
   const own = appErrors(errors)
   check(own.length === 0, 'no app console errors', own.slice(0, 3).join(' | '))
 } catch (err) {

@@ -218,6 +218,8 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 	if secret := rh.h.opts.CohostNickname; !isHost && secret != "" && strings.EqualFold(strings.TrimSpace(c.nickname), secret) {
 		c.cohost = true
 		c.nickname = CohostDisplayName
+	} else if !isHost && reservedNickname(c.nickname) {
+		c.nickname = "Guest" // nobody else may look like the host
 	}
 
 	if isHost {

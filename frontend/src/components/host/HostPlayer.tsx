@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref
 import type { YouTubeEvent } from 'react-youtube'
 import { t } from '../../i18n/en'
 import { shouldStartNext, transitionFade } from '../../lib/crossfade'
+import { TEST_HOOKS } from '../../lib/testHooks'
 import { PlayerState, queueKey, reactToState, shouldKickOff } from '../../lib/playback'
 import { isSilent, type VolumeState } from '../../lib/prefs'
 import { expectedPositionMs, type Timeline } from '../../lib/sync'
@@ -237,9 +238,9 @@ export function HostPlayer({ ref, send, nowPlaying, queue, timeline, volume, cro
     [],
   )
 
-  // Dev-only hook for the automated e2e test (scripts/e2e.sh). Stripped from production builds.
+  // Test hook for the automated e2e tests (see lib/testHooks.ts). Left out of the app's build.
   useEffect(() => {
-    if (!import.meta.env.DEV || !player) return
+    if (!TEST_HOOKS || !player) return
     const w = window as unknown as { __synHost?: unknown }
     w.__synHost = {
       seekNearEnd(secondsLeft = 3): number {

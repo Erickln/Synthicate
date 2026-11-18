@@ -138,6 +138,9 @@ fi
 if [[ $WITH_LOGIN == 1 ]]; then
   [[ -f "$ROOT/search-service/.auth/browser.json" ]] || die "--with-login: no saved login (run ./scripts/connect-ytmusic.sh first)"
   cp "$ROOT/search-service/.auth/browser.json" "$OUT/auth/browser.json"
+  # A login is like a password: readable by your Windows user only (C:\ folders let all users read).
+  cmd.exe /d /c "icacls \"$OUT_WIN\\auth\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\" /T /Q" >/dev/null 2>&1 ||
+    warn "couldn't make the login private to your Windows user (Synthicate.exe does it at start)"
   log "copied your YouTube Music login into the app"
 fi
 cat >"$OUT/README.txt" <<'EOF'
