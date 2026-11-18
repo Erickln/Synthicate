@@ -146,6 +146,19 @@ class FakeYTMusic:
         self._maybe_fail()
         return RADIO_RESULT
 
+    def get_song(self, videoId, signatureTimestamp=None):
+        self.calls.append(("get_song", videoId))
+        if self.expired:
+            raise RuntimeError("Server returned HTTP 401: Unauthorized.")
+        self._maybe_fail()
+        return {"videoDetails": {"videoId": videoId}, "playbackTracking": {"videostatsPlaybackUrl": {"baseUrl": f"https://s.youtube.com/api/stats/playback?docid={videoId}"}}}
+
+    def add_history_item(self, song):
+        self.calls.append(("history", song["videoDetails"]["videoId"]))
+        return type("Resp", (), {"status_code": self.history_status})()
+
+    history_status = 204
+
     def rate_song(self, videoId, rating):
         self.calls.append(("rate", videoId, rating))
         self._maybe_fail()
@@ -684,3 +697,20 @@ def test_allowed_hosts_setting():
     from app.main import allowed_hosts
 
     assert allowed_hosts(Settings(allowed_hosts=" search.internal , ")) == ["localhost", "127.0.0.1", "::1", "[::1]", "search.internal"]
+
+
+def test_history_records_on_the_account(make_client):
+    account = FakeYTMusic()
+    c = make_client(FakeYTMusic(), account=account)
+    assert c.post("/history", json={"videoId": "aaaaaaaaaaa"}).json() == {"added": True}
+    assert ("get_song", "aaaaaaaaaaa") in account.calls and ("history", "aaaaaaaaaaa") in account.calls
+
+
+def test_history_errors(make_client):
+    assert_error(make_client(FakeYTMusic()).post("/history", json={"videoId": "aaaaaaaaaaa"}), 409, "not_connected")
+    c = make_client(FakeYTMusic(), account=FakeYTMusic())
+    assert_error(c.post("/history", json={"videoId": "bad"}), 400, "invalid_video_id")
+    assert_error(make_client(FakeYTMusic(), account=FakeYTMusic(expired=True)).post("/history", json={"videoId": "aaaaaaaaaaa"}), 409, "login_expired")
+    refused = FakeYTMusic()
+    refused.history_status = 403
+    assert_error(make_client(FakeYTMusic(), account=refused).post("/history", json={"videoId": "aaaaaaaaaaa"}), 502, "upstream_error")

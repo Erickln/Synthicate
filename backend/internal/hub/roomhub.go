@@ -86,6 +86,7 @@ type RoomHub struct {
 	forYouSkip  string
 	likeFor     string // video whose like state was last sent to the host tab
 	historySent string // which Played list clients last got (see broadcastHistory)
+	listened    string // queue item already sent to the account's watch history (see maybeListened)
 
 	persist *persister
 	cmds    chan any
@@ -477,6 +478,7 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		drift := r.Position(now) - p.PositionMs
 		changed := paused != r.Paused || drift > TimelineTolerance.Milliseconds() || -drift > TimelineTolerance.Milliseconds()
 		r.SetPosition(p.PositionMs, now, paused)
+		rh.maybeListened(p.PositionMs)
 		if !changed {
 			return false // heartbeat matches the prediction: nothing to tell guests
 		}
@@ -828,6 +830,41 @@ func (rh *RoomHub) broadcastNowPlaying() {
 	}
 	rh.broadcastHistory()
 	rh.refreshLike()
+}
+
+// maybeListened sends the current song to the account's watch history once it really played
+// (HistoryMinPlay, or half a short song). Only autoplay songs and the host's own picks/imports:
+// guests' requests don't shape the owner's recommendations. Once per queue item, in the background.
+func (rh *RoomHub) maybeListened(positionMs int64) {
+	rec := rh.h.opts.History
+	np := rh.room.NowPlaying
+	if rec == nil || np == nil || rh.listened == np.ID || !(np.IsAutoplay || np.ByHost) {
+		return
+	}
+	need := HistoryMinPlay.Milliseconds()
+	if half := int64(np.Song.DurationSeconds) * 500; half > 0 && half < need {
+		need = half
+	}
+	if positionMs < need {
+		return
+	}
+	rh.listened = np.ID
+	vid, title := np.Song.VideoID, np.Song.Title
+	ctx := rh.ctx
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := rec.AddHistory(ctx, vid); err != nil {
+			switch errorCode(err) {
+			case "not_connected", "login_expired":
+				rh.log.Debug("watch history skipped (no working YouTube Music login)", "videoId", vid)
+			default:
+				rh.log.Warn("couldn't add the song to the YouTube Music history", "videoId", vid, "err", err)
+			}
+			return
+		}
+		rh.log.Info("added to the YouTube Music history", "title", title)
+	}()
 }
 
 func (rh *RoomHub) historyMsg() []byte {

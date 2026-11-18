@@ -66,6 +66,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, opts Optio
 	}
 	hubOpts.CohostNickname = cfg.CohostNickname
 	hubOpts.Account = searchClient
+	hubOpts.History = searchClient // used only while a YouTube Music account is connected
 	wsHub := hub.New(rooms, searchClient, hubOpts)
 	logger.Info("youtube music catalog enforcement", "enabled", cfg.CatalogEnforce)
 	logger.Info("autoplay", "source", cfg.AutoplaySource, "cohostName", cfg.CohostNickname != "")

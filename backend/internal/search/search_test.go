@@ -368,3 +368,20 @@ func TestLyricsAndLoginExpired(t *testing.T) {
 		t.Fatalf("expired login (foryou): %v", err)
 	}
 }
+
+func TestAddHistory(t *testing.T) {
+	var path, body string
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		path, body = r.Method+" "+r.URL.Path, string(b)
+		_, _ = w.Write([]byte(`{"added":true}`))
+	})
+	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
+	if err := c.AddHistory(context.Background(), "aaaaaaaaaaa"); err != nil || path != "POST /history" || body != `{"videoId":"aaaaaaaaaaa"}` {
+		t.Fatalf("err=%v %s %s", err, path, body)
+	}
+	nc := newFake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
+	if err := NewClient(nc.srv.URL, time.Second, NewCache(time.Minute, 10)).AddHistory(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("not connected: %v", err)
+	}
+}

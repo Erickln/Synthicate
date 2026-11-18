@@ -26,7 +26,7 @@ from app.config import Settings, get_settings
 from collections import OrderedDict
 
 from app.lyrics import fetch_lrclib, parse_lrc
-from app.models import AccountBody, ErrorBody, HealthBody, LikeStatusBody, LyricLineBody, LyricsBody, PlaylistBody, RateBody, Song
+from app.models import AccountBody, ErrorBody, HealthBody, HistoryAddedBody, HistoryBody, LikeStatusBody, LyricLineBody, LyricsBody, PlaylistBody, RateBody, Song
 from app.ytm import normalize
 
 logger = logging.getLogger("search-service")
@@ -566,6 +566,28 @@ async def rate(auth: YTMAuthDep, settings: SettingsDep, body: RateBody) -> LikeS
         raise ApiError(400, "invalid_rating", "rating must be LIKE or INDIFFERENT")
     await call_upstream(lambda: account.rate_song(vid, body.rating), settings, "rate song")
     return LikeStatusBody(liked=body.rating == "LIKE")
+
+
+@app.post("/history", response_model=HistoryAddedBody, responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
+async def add_history(auth: YTMAuthDep, settings: SettingsDep, body: HistoryBody) -> HistoryAddedBody:
+    """Add a song to the connected account's YouTube Music watch history (what YouTube Music
+    itself does when you listen), so the party's music keeps shaping the owner's recommendations."""
+    account = require_account(auth)
+    vid = body.video_id.strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ApiError(400, "invalid_video_id", "videoId must be an 11-character YouTube ID")
+
+    def record() -> int:
+        song = account.get_song(vid)  # the history ping must come from the same client
+        if not isinstance(song, dict) or not song.get("playbackTracking"):
+            raise RuntimeError("no playback tracking for this song")
+        return getattr(account.add_history_item(song), "status_code", 0)
+
+    status = await call_upstream(record, settings, "add history")
+    if not 200 <= status < 300:
+        logger.warning("add history: YouTube answered %s", status)
+        raise ApiError(502, "upstream_error", "YouTube Music did not record the song")
+    return HistoryAddedBody(added=True)
 
 
 # --- Account check -----------------------------------------------------------------------------

@@ -34,6 +34,14 @@ class LikeStatusBody(CamelModel):
     liked: bool
 
 
+class HistoryBody(CamelModel):
+    video_id: str
+
+
+class HistoryAddedBody(CamelModel):
+    added: bool
+
+
 class RateBody(CamelModel):
     video_id: str
     rating: str  # LIKE | INDIFFERENT

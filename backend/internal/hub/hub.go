@@ -51,6 +51,15 @@ type Account interface {
 	Rate(ctx context.Context, videoID string, like bool) error
 }
 
+// HistoryRecorder adds songs to the connected YouTube Music account's watch history.
+type HistoryRecorder interface {
+	AddHistory(ctx context.Context, videoID string) error
+}
+
+// HistoryMinPlay: a song counts as listened (and goes into the account's history) after this
+// much of it played, or half of it when it's shorter. Quick skips don't count.
+const HistoryMinPlay = 30 * time.Second
+
 // MixLimit caps how many tracks a song-link (mix) import requests.
 const MixLimit = 50
 
@@ -73,10 +82,13 @@ type Options struct {
 	ExpiryCheck    time.Duration // how often a loaded room checks its own expiry
 	RefillBackoff  time.Duration // wait after a failed/empty radio refill before retrying
 	MaxClients     int
-	AutoplayTarget int           // keep about this many songs queued: autoplay radio tops the queue up to it
-	Catalog        Catalog       // if set, add_song only accepts songs the server got from YouTube Music
-	Importer       Importer      // reads public YouTube Music playlists for host imports
-	Account        Account       // if set, the host tab can like songs on the connected account
+	AutoplayTarget int      // keep about this many songs queued: autoplay radio tops the queue up to it
+	Catalog        Catalog  // if set, add_song only accepts songs the server got from YouTube Music
+	Importer       Importer // reads public YouTube Music playlists for host imports
+	Account        Account  // if set, the host tab can like songs on the connected account
+	// History: if set, autoplay songs and the host's own songs go into the connected account's
+	// YouTube Music watch history once they really played (keeps the owner's recommendations learning).
+	History        HistoryRecorder
 	ForYou         ForYou        // if set, autoplay prefers the connected account's picks over song radio
 	ForYouRetry    time.Duration // after "not_connected", wait this long before asking ForYou again
 	CohostNickname string        // joining with this nickname grants full host powers ("" = off)

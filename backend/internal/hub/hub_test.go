@@ -1905,3 +1905,65 @@ func TestTunnelVisitorsAreLimitedButTheHostPCIsNot(t *testing.T) {
 		c.Close()
 	}
 }
+
+type fakeHistory struct {
+	mu    sync.Mutex
+	added []string
+}
+
+func (f *fakeHistory) AddHistory(_ context.Context, videoID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.added = append(f.added, videoID)
+	return nil
+}
+
+func (f *fakeHistory) list() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.added...)
+}
+
+func TestListenedSongsGoToTheAccountHistory(t *testing.T) {
+	hist := &fakeHistory{}
+	e := newEnv(t, func(o *Options) { o.History = hist })
+	h, cur := startPlaying(t, e) // s1: the host's own pick
+	report := func(item string, ms int64) {
+		h.send(TypeHostPlayback, PlaybackPayload{ItemID: item, State: "playing", PositionMs: ms}, "")
+	}
+	settle := func() { time.Sleep(150 * time.Millisecond) }
+	report(cur, 10_000) // a quick listen doesn't count
+	settle()
+	if got := hist.list(); len(got) != 0 {
+		t.Fatalf("recorded too early: %v", got)
+	}
+	report(cur, 31_000)
+	report(cur, 60_000)
+	settle()
+	if got := hist.list(); len(got) != 1 || got[0] != song("s1").VideoID {
+		t.Fatalf("host pick after 30 s: %v (want it once)", got)
+	}
+	// A guest's request plays: never added to the owner's history.
+	g := e.join("ann", "")
+	g.send(TypeAddSong, AddSongPayload{Song: song("g1")}, "")
+	h.expectQueue("g1 queued", hasTitles("Song g1"))
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: cur}, "")
+	np := h.expectNowPlaying("g1 playing", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.Title == "Song g1" })
+	report(np.Item.ID, 120_000)
+	settle()
+	if got := hist.list(); len(got) != 1 {
+		t.Fatalf("a guest's song was recorded: %v", got)
+	}
+	// A short host pick counts after half of it.
+	short := song("sh")
+	short.DurationSeconds = 40
+	h.send(TypeAddSong, AddSongPayload{Song: short}, "")
+	h.expectQueue("short queued", hasTitles("Song sh"))
+	h.send(TypeHostPopNext, CurrentItemPayload{CurrentItemID: np.Item.ID}, "")
+	np = h.expectNowPlaying("short playing", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.Title == "Song sh" })
+	report(np.Item.ID, 21_000)
+	settle()
+	if got := hist.list(); len(got) != 2 || got[1] != short.VideoID {
+		t.Fatalf("short song after half: %v", got)
+	}
+}

@@ -257,6 +257,12 @@ func (c *Client) Rate(ctx context.Context, videoID string, like bool) error {
 	return c.callJSON(ctx, http.MethodPost, "/rate", body, nil)
 }
 
+// AddHistory adds a song to the connected account's YouTube Music watch history.
+func (c *Client) AddHistory(ctx context.Context, videoID string) error {
+	body, _ := json.Marshal(map[string]string{"videoId": videoID})
+	return c.callJSON(ctx, http.MethodPost, "/history", body, nil)
+}
+
 // callJSON does one JSON request to the search service and decodes the reply into out (if set).
 func (c *Client) callJSON(ctx context.Context, method, path string, body []byte, out any) error {
 	var rd io.Reader

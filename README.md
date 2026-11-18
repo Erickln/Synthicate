@@ -100,6 +100,8 @@ By default autoplay plays YouTube Music's radio for the current song, so one gue
 
 The script saves your browser's YouTube Music request headers to `search-service/.auth/browser.json`. They work like a login cookie, so the file is gitignored and only read on your PC. **Paste them only into that terminal, never into a chat.** Copy the login from an **Incognito window and close it afterwards** (the script explains how): a normal Chrome window replaces its login cookies within minutes, which breaks the copied login. If it still expires, `./scripts/party.sh` and the host page tell you; run the script again. Autoplay only plays music your account knows (likes, history, familiar artists from your mixes), prefers songs over music videos, and keeps using your last known music if the login stops working.
 
+**Your history keeps learning:** with your account connected, every autoplay song and every song **you** add (host picks and imports) goes into your YouTube Music watch history once it has played for 30 seconds (or half of a short song), just like listening in YouTube Music. Quick skips don't count, and your guests' requests are never added, so they can't steer your recommendations.
+
 ## Discord status
 While a party runs, your Discord profile can show **"Listening to Synthicate"** with the song, its artist and cover, the elapsed/remaining time bar, and a **Join the party** button for your friends (Discord shows the button to others, not on your own profile). When the music is paused it says "Paused"; between songs, "Waiting for the next song".
 
