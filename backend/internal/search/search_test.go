@@ -228,7 +228,9 @@ func TestCatalogExpiryAndCap(t *testing.T) {
 	cat := NewCatalog(time.Minute, 2)
 	now := time.Now()
 	cat.now = func() time.Time { return now }
-	cat.Record([]room.Song{{VideoID: "a"}, {VideoID: "b"}})
+	cat.Record([]room.Song{{VideoID: "a"}})
+	now = now.Add(time.Second) // distinct times: entries recorded together expire together (any may go)
+	cat.Record([]room.Song{{VideoID: "b"}})
 	now = now.Add(time.Second)
 	cat.Record([]room.Song{{VideoID: "c"}}) // over the cap: oldest goes
 	if _, ok := cat.Lookup("a"); ok {

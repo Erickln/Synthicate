@@ -1655,7 +1655,7 @@ func TestHostPlayNow(t *testing.T) {
 	h.send(TypeHostPlayNow, ItemPayload{ItemID: q.Queue[2].ID}, "")
 	g.expectQueue("2 left", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
 	np := g.expectNowPlaying("played now", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.ID == q.Queue[2].ID })
-	if np.PositionMs != 0 || np.Paused {
+	if np.PositionMs > 500 || np.Paused { // (a millisecond or two can pass before the reply is built)
 		t.Fatalf("starts from 0, playing: %+v", np)
 	}
 	// The co-host has host powers.
