@@ -117,8 +117,14 @@ fi
 log "installing into $OUT_WIN…"
 mkdir -p "$OUT/bin" "$OUT/data" "$OUT/logs" "$OUT/auth"
 cp "$BUILD/Synthicate.exe" "$OUT/Synthicate.exe" || die "couldn't replace Synthicate.exe (is it running?)"
-cp "$CACHE/mongod-$MONGO_VERSION.exe" "$OUT/bin/mongod.exe"
-cp "$CACHE/cloudflared-$CLOUDFLARED_VERSION.exe" "$OUT/bin/cloudflared.exe"
+# Unchanged helpers are left alone: the public link's cloudflared keeps running between parties,
+# and Windows doesn't let a running program's file be replaced.
+install_helper() { # src dest
+  cmp -s "$1" "$2" && return 0
+  cp "$1" "$2" || die "couldn't replace $(basename "$2") (is it running? Synthicate.exe --stop-tunnel closes the public link)"
+}
+install_helper "$CACHE/mongod-$MONGO_VERSION.exe" "$OUT/bin/mongod.exe"
+install_helper "$CACHE/cloudflared-$CLOUDFLARED_VERSION.exe" "$OUT/bin/cloudflared.exe"
 rm -rf "$OUT/bin/search"
 cp -r "$BUILD/dist/synthicate-search" "$OUT/bin/search"
 
@@ -139,7 +145,7 @@ if [[ $WITH_LOGIN == 1 ]]; then
   [[ -f "$ROOT/search-service/.auth/browser.json" ]] || die "--with-login: no saved login (run ./scripts/connect-ytmusic.sh first)"
   cp "$ROOT/search-service/.auth/browser.json" "$OUT/auth/browser.json"
   # A login is like a password: readable by your Windows user only (C:\ folders let all users read).
-  cmd.exe /d /c "icacls \"$OUT_WIN\\auth\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\" /T /Q" >/dev/null 2>&1 ||
+  cmd.exe /d /c "icacls \"$OUT_WIN\\auth\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\" /Q && icacls \"$OUT_WIN\\auth\\browser.json\" /reset /Q" >/dev/null 2>&1 ||
     warn "couldn't make the login private to your Windows user (Synthicate.exe does it at start)"
   log "copied your YouTube Music login into the app"
 fi

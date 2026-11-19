@@ -127,7 +127,23 @@ func RestrictToUser(dir string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", u.Username+":(OI)(CI)F", "/T", "/Q")
+	// The folder: only this user, inherited by what's inside. (Folder-only flags like (OI)(CI)
+	// must never be applied to the files themselves: that leaves a file with no access at all.)
+	if err := icacls(dir, "/inheritance:r", "/grant:r", u.Username+":(OI)(CI)F", "/Q"); err != nil {
+		return err
+	}
+	// The files: drop their own entries and take the folder's (private) ones.
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if err := icacls(filepath.Join(dir, e.Name()), "/reset", "/Q"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func icacls(args ...string) error {
+	cmd := exec.Command("icacls", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
