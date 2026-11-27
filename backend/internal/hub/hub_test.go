@@ -1386,12 +1386,14 @@ type fakeForYou struct {
 	calls    int
 	excludes [][]string
 	videos   []bool
+	styles   []string
 }
 
-func (f *fakeForYou) ForYou(_ context.Context, _ int, exclude []string, allowVideos bool) ([]room.Song, error) {
+func (f *fakeForYou) ForYou(_ context.Context, _ int, exclude []string, allowVideos bool, style string) ([]room.Song, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.styles = append(f.styles, style)
 	f.excludes = append(f.excludes, exclude)
 	f.videos = append(f.videos, allowVideos)
 	return f.songs, f.err
@@ -1549,27 +1551,41 @@ func TestCohostDisabledWhenUnset(t *testing.T) {
 type fakeAccount struct {
 	mu        sync.Mutex
 	liked     map[string]bool
+	disliked  map[string]bool
 	connected bool
 	rates     []string
 }
 
-func (f *fakeAccount) LikeStatus(_ context.Context, vid string) (bool, error) {
+func (f *fakeAccount) Rating(_ context.Context, vid string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.connected {
-		return false, codeErr("not_connected")
+		return RatingNone, codeErr("not_connected")
 	}
-	return f.liked[vid], nil
+	switch {
+	case f.liked[vid]:
+		return RatingLike, nil
+	case f.disliked[vid]:
+		return RatingDislike, nil
+	}
+	return RatingNone, nil
 }
 
-func (f *fakeAccount) Rate(_ context.Context, vid string, like bool) error {
+func (f *fakeAccount) Rate(_ context.Context, vid, rating string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.connected {
 		return codeErr("not_connected")
 	}
-	f.liked[vid] = like
-	f.rates = append(f.rates, fmt.Sprintf("%s=%v", vid, like))
+	if f.disliked == nil {
+		f.disliked = map[string]bool{}
+	}
+	f.liked[vid], f.disliked[vid] = rating == RatingLike, rating == RatingDislike
+	if rating == RatingDislike {
+		f.rates = append(f.rates, vid+"=dislike")
+	} else {
+		f.rates = append(f.rates, fmt.Sprintf("%s=%v", vid, rating == RatingLike))
+	}
 	return nil
 }
 
@@ -1683,10 +1699,10 @@ func TestHostLikeLoginExpired(t *testing.T) {
 
 type expiredAccount struct{}
 
-func (expiredAccount) LikeStatus(context.Context, string) (bool, error) {
-	return false, codeErr("login_expired")
+func (expiredAccount) Rating(context.Context, string) (string, error) {
+	return RatingNone, codeErr("login_expired")
 }
-func (expiredAccount) Rate(context.Context, string, bool) error { return codeErr("login_expired") }
+func (expiredAccount) Rate(context.Context, string, string) error { return codeErr("login_expired") }
 
 // --- autoplay: fresh picks, songs when videos are off, never stuck on one seed ---------------------
 
@@ -1965,5 +1981,191 @@ func TestListenedSongsGoToTheAccountHistory(t *testing.T) {
 	settle()
 	if got := hist.list(); len(got) != 2 || got[1] != short.VideoID {
 		t.Fatalf("short song after half: %v", got)
+	}
+}
+
+// --- Phase 19: dislike, autoplay styles, Host Audio Mode, join alerts -----------------------------
+
+func TestHostDislikeSkipsAndExcludes(t *testing.T) {
+	acct := &fakeAccount{connected: true, liked: map[string]bool{}}
+	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2"), song("f3")}}
+	e := newEnv(t, func(o *Options) { o.Account = acct; o.ForYou = fy; o.AutoplayTarget = 2 })
+	h := e.host()
+	h.expectQueue("autoplay", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 })
+	h.send(TypeHostPopNext, CurrentItemPayload{}, "")
+	np := h.expectNowPlaying("f1 plays", func(p NowPlayingPayload) bool { return p.Item != nil })
+	bad := np.Item.Song.VideoID
+	g := e.join("ann", "")
+	// Guests (and co-hosts/moderators) can't rate: it's the host's own account.
+	g.send(TypeHostRate, RatePayload{VideoID: bad, Rating: RatingDislike}, "")
+	g.expectError(CodeNotHost)
+	h.send(TypeHostRate, RatePayload{VideoID: bad, Rating: "meh"}, "")
+	h.expectError(CodeInvalidMessage)
+	h.send(TypeHostRate, RatePayload{VideoID: bad, Rating: RatingDislike}, "")
+	cur := g.expectNowPlaying("disliked song skipped", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.Song.VideoID != bad })
+	var ls LikeStatusPayload
+	h.expectMatch(TypeLikeStatus, "disliked", func(m inMsg) bool { _ = json.Unmarshal(m.Payload, &ls); return ls.Disliked })
+	if ls.Liked || ls.VideoID != bad {
+		t.Fatalf("like status = %+v", ls)
+	}
+	// For You keeps offering it, but it never comes back.
+	waitUntil(t, "a refill after the dislike", func() bool {
+		fy.mu.Lock()
+		defer fy.mu.Unlock()
+		return len(fy.excludes) > 0 && slices.Contains(fy.excludes[len(fy.excludes)-1], bad)
+	})
+	time.Sleep(150 * time.Millisecond)
+	for {
+		select {
+		case m := <-g.msgs:
+			if (m.Type == TypeQueueUpdated || m.Type == TypeNowPlaying) && strings.Contains(string(m.Payload), `"videoId":"`+bad+`"`) && m.Type == TypeQueueUpdated {
+				t.Fatalf("disliked song came back: %s", m.Payload)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	acct.mu.Lock()
+	rates := strings.Join(acct.rates, ",")
+	acct.disliked[bad] = false // like YouTube: its read API never reports dislikes
+	acct.mu.Unlock()
+	if !strings.Contains(rates, bad+"=dislike") {
+		t.Fatalf("account not told: %s", rates)
+	}
+	// A guest requests it anyway (requests are allowed) and it plays: the host still sees it as
+	// disliked (the room remembers), and can clear the dislike.
+	g.send(TypeAddSong, AddSongPayload{Song: song("f1")}, "")
+	g.expectQueue("requested", func(q QueueUpdatedPayload) bool {
+		for _, it := range q.Queue {
+			if it.Song.VideoID == bad && !it.IsAutoplay {
+				return true
+			}
+		}
+		return false
+	})
+	for i := 0; i < 5 && cur.Item.Song.VideoID != bad; i++ {
+		h.send(TypeHostSkip, CurrentItemPayload{CurrentItemID: cur.Item.ID}, "")
+		prev := cur.Item.ID
+		cur = g.expectNowPlaying("next", func(p NowPlayingPayload) bool { return p.Item != nil && p.Item.ID != prev })
+	}
+	if cur.Item.Song.VideoID != bad {
+		t.Fatal("the requested song never played")
+	}
+	h.expectMatch(TypeLikeStatus, "status while it plays", func(m inMsg) bool { _ = json.Unmarshal(m.Payload, &ls); return ls.VideoID == bad })
+	if !ls.Disliked {
+		t.Fatalf("the room's dislike must show even though YouTube doesn't report it: %+v", ls)
+	}
+	h.send(TypeHostRate, RatePayload{VideoID: bad, Rating: RatingNone}, "")
+	h.expectMatch(TypeLikeStatus, "cleared", func(m inMsg) bool { _ = json.Unmarshal(m.Payload, &ls); return ls.VideoID == bad && !ls.Disliked })
+}
+
+func TestAutoplayStyleSetting(t *testing.T) {
+	fy := &fakeForYou{songs: []room.Song{song("f1"), song("f2")}}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 3; o.CohostNickname = "secret" })
+	h := e.host()
+	h.expectQueue("familiar autoplay", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 2 && q.AutoplayStyle == "familiar" })
+	g := e.join("ann", "")
+	g.send(TypeHostStyle, StylePayload{Style: room.StyleParty}, "")
+	g.expectError(CodeNotHost)
+	h.send(TypeHostStyle, StylePayload{Style: "polka"}, "")
+	h.expectError(CodeInvalidMessage)
+	fy.mu.Lock()
+	fy.songs = []room.Song{song("p1"), song("p2")}
+	fy.mu.Unlock()
+	co := e.join("secret", "")
+	co.send(TypeHostStyle, StylePayload{Style: room.StyleParty}, "")
+	q := g.expectQueue("party refill", func(q QueueUpdatedPayload) bool { return q.AutoplayStyle == "party" && titles(q) == "Song p1,Song p2" })
+	if len(q.Queue) != 2 {
+		t.Fatalf("queue = %s", titles(q))
+	}
+	fy.mu.Lock()
+	last := fy.styles[len(fy.styles)-1]
+	fy.mu.Unlock()
+	if last != room.StyleParty {
+		t.Fatalf("For You asked with style %q", last)
+	}
+}
+
+func TestPartyStyleWorksWithoutAnAccount(t *testing.T) {
+	fy := &fakeForYou{err: codeErr("not_connected")}
+	e := newEnv(t, func(o *Options) { o.ForYou = fy; o.AutoplayTarget = 3 })
+	h := e.host()
+	waitUntil(t, "for you tried once", func() bool { return fy.count() >= 1 })
+	fy.mu.Lock()
+	fy.err, fy.songs = nil, []room.Song{song("p1")}
+	fy.mu.Unlock()
+	h.send(TypeHostStyle, StylePayload{Style: room.StyleChill}, "")
+	h.expectQueue("chill without an account", func(q QueueUpdatedPayload) bool { return titles(q) == "Song p1" })
+}
+
+func TestHostAudioModeIsBroadcast(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	g := e.join("ann", "")
+	g.send(TypeHostAudio, HostAudioPayload{On: true}, "")
+	g.expectError(CodeNotHost)
+	h.send(TypeHostAudio, HostAudioPayload{On: true}, "")
+	g.expectQueue("host audio on", func(q QueueUpdatedPayload) bool { return q.HostAudioOnly })
+	late := e.join("bob", "")
+	late.expectQueue("snapshot carries it", func(q QueueUpdatedPayload) bool { return q.HostAudioOnly })
+	h.send(TypeHostAudio, HostAudioPayload{On: false}, "")
+	g.expectQueue("host audio off", func(q QueueUpdatedPayload) bool { return !q.HostAudioOnly })
+}
+
+func TestJoinAlertsGoToTheHostTabOnly(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.CohostNickname = "secret" })
+	h := e.host()
+	g := e.join("ann", "")
+	var pj PersonJoinedPayload
+	h.expectPayload(TypePersonJoined, &pj)
+	if pj.Nickname != "ann" || pj.Role != RoleGuest {
+		t.Fatalf("alert = %+v", pj)
+	}
+	co := e.join("secret", "")
+	h.expectPayload(TypePersonJoined, &pj)
+	if pj.Nickname != CohostDisplayName || pj.Role != RoleCohost {
+		t.Fatalf("co-host alert = %+v (the secret must never show)", pj)
+	}
+	// Ann refreshes (leaves and comes back right away): not announced again.
+	g.conn.Close()
+	time.Sleep(100 * time.Millisecond)
+	g2 := e.join("ann", "")
+	_ = g2
+	b := e.join("bob", "")
+	h.expectPayload(TypePersonJoined, &pj)
+	if pj.Nickname != "bob" {
+		t.Fatalf("expected bob next (ann's refresh must be quiet), got %+v", pj)
+	}
+	// Guests and the co-host never receive join alerts.
+	time.Sleep(150 * time.Millisecond)
+	for _, c := range []*wsc{b, co} {
+		c.drainNo(t, TypePersonJoined)
+	}
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitFor)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// drainNo reads whatever this client has received so far and fails if any message is msgType.
+func (c *wsc) drainNo(t *testing.T, msgType string) {
+	t.Helper()
+	for {
+		select {
+		case m := <-c.msgs:
+			if m.Type == msgType {
+				t.Fatalf("%s received %s: %s", c.name, msgType, m.Payload)
+			}
+		default:
+			return
+		}
 	}
 }

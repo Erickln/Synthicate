@@ -3,9 +3,11 @@ import { ControlsPanel } from '../components/ControlsPanel'
 import { FirstSongTip } from '../components/guest/FirstSongTip'
 import { LyricsDock } from '../components/LyricsDock'
 import { SplitPane } from '../components/ui/SplitPane'
+import { ChaosLayer } from '../effects/chaos/ChaosLayer'
 import { EffectsLayer } from '../effects/EffectsLayer'
 import { ConfirmDialog, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { Banners, GuestHeader, NicknamePrompt } from '../components/guest/GuestChrome'
+import { JukeboxCard } from '../components/guest/JukeboxCard'
 import { ListenPlayer } from '../components/guest/ListenPlayer'
 import { PeoplePanel } from '../components/PeopleList'
 import { NowPlayingInfo } from '../components/ui/Hero'
@@ -85,7 +87,7 @@ function GuestRoom({
 }) {
   // Changing the nickname reconnects (it's part of join_room) and applies to future songs.
   const send = useRoomConnection(code, { nickname })
-  const { status, queue, nowPlaying, history, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
+  const { status, queue, nowPlaying, history, autoplayStyle, hostAudioOnly, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, hostConnected, synced, end, lastError, role, roster, publicId } =
     useRoomStore()
   const powers = powersOf(role)
   const isCohost = role === 'cohost'
@@ -151,9 +153,14 @@ function GuestRoom({
         <div className="flex min-w-0 flex-col gap-4">
           <Banners hostAway={synced && online && !hostConnected} locked={locked} />
 
-          {/* Every guest listens on their own device (the volume slider / mute silence it). */}
-          <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card">
-            <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} crossfade={crossfade} />
+          {/* Every guest listens on their own device (the volume slider / mute silence it), unless the
+              host turned on Host Audio Mode: then the page is a jukebox remote and nothing plays here. */}
+          <section className="glass flex flex-col gap-4 rounded-3xl p-4 sm:p-5" data-testid="player-card" data-host-audio={hostAudioOnly}>
+            {hostAudioOnly ? (
+              <JukeboxCard item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} />
+            ) : (
+              <ListenPlayer item={nowPlaying} timeline={{ positionMs, receivedAt, paused }} volume={volume} crossfade={crossfade} />
+            )}
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
               <NowPlayingInfo
                 item={nowPlaying}
@@ -163,10 +170,12 @@ function GuestRoom({
                 titleTestid="guest-now-title"
               />
             </div>
-            <div className="flex flex-col gap-2">
-              <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
-              <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipGuest} />
-            </div>
+            {!hostAudioOnly && (
+              <div className="flex flex-col gap-2">
+                <VolumeControl volume={volume} onChange={setVolume} large className="w-full" />
+                <CrossfadeControl seconds={crossfade} onChange={setCrossfade} tip={t.media.crossfadeTipGuest} />
+              </div>
+            )}
           </section>
 
           {isMod && (
@@ -190,6 +199,10 @@ function GuestRoom({
                       onAcceptVideos: (accept) => send('host_set_accept_videos', { accept }),
                       onImport: (url) => !!send('host_import_playlist', { url }),
                       onEnd: () => setDialog('end'),
+                      autoplayStyle,
+                      onAutoplayStyle: (style) => send('host_set_autoplay_style', { style }),
+                      hostAudio: hostAudioOnly,
+                      onHostAudio: (on) => send('host_set_host_audio', { on }),
                     }
                   : undefined
               }
@@ -246,6 +259,7 @@ function GuestRoom({
         }
       />
       <EffectsLayer />
+      <ChaosLayer />
 
       {dialog === 'clear' && (
         <ConfirmDialog

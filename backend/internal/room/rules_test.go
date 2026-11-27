@@ -946,3 +946,49 @@ func TestPlaySongFromHistory(t *testing.T) {
 		t.Fatalf("now=%+v queue=%v", r.NowPlaying.Song, titles(r))
 	}
 }
+
+func TestAutoplayStyleAndDislike(t *testing.T) {
+	r := newRoom()
+	ids := seqIDs()
+	r.AddAutoplay([]Song{song("a1"), song("a2"), song("a3")}, t0, ids, 5)
+	if _, err := r.ToggleVote("g", r.Queue[0].ID); err != nil { // a1 has a vote: it stays
+		t.Fatal(err)
+	}
+	if err := r.MoveItem(r.Queue[2].ID, 0); err != nil { // pin one: it stays
+		t.Fatal(err)
+	}
+	mustAdd(t, r, guest("b"), song("req"), t0, ids)
+	if r.Style() != StyleFamiliar {
+		t.Fatalf("default style = %s", r.Style())
+	}
+	if _, err := r.SetAutoplayStyle("polka"); err == nil {
+		t.Fatal("unknown style must fail")
+	}
+	dropped, err := r.SetAutoplayStyle(StyleParty)
+	if err != nil || dropped != 1 || r.Style() != StyleParty || len(r.Queue) != 3 {
+		t.Fatalf("dropped=%d err=%v style=%s queue=%v", dropped, err, r.Style(), titles(r))
+	}
+	if n, _ := r.SetAutoplayStyle(StyleParty); n != 0 {
+		t.Fatal("same style: nothing changes")
+	}
+	if StyleNeedsAccount(StyleParty) || StyleNeedsAccount(StyleChill) || !StyleNeedsAccount(StyleDiscover) || !StyleNeedsAccount(StyleFamiliar) {
+		t.Fatal("which styles need an account")
+	}
+	// Dislike: never suggested again; unvoted autoplay copies leave; a request stays.
+	r.AddAutoplay([]Song{song("bad")}, t0, ids, 5)
+	r.Dislike(song("bad").VideoID)
+	r.Dislike(song("req").VideoID)
+	if slices.Contains(titles(r), "Song bad") || !slices.Contains(titles(r), "Song req") {
+		t.Fatalf("queue after dislikes = %v", titles(r))
+	}
+	if !slices.Contains(r.AutoplayExclude(), song("bad").VideoID) || r.AddAutoplay([]Song{song("bad")}, t0, ids, 5) != 0 {
+		t.Fatal("a disliked song must never come back through autoplay")
+	}
+	r.Undislike(song("bad").VideoID)
+	if slices.Contains(r.Disliked, song("bad").VideoID) {
+		t.Fatal("undislike")
+	}
+	if c := r.Clone(); len(c.Disliked) != len(r.Disliked) || &c.Disliked[0] == &r.Disliked[0] {
+		t.Fatal("clone must copy the dislikes")
+	}
+}

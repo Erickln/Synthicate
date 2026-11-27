@@ -14,6 +14,9 @@ const WATCHDOG_SLOW_MS = 30000
 const WATCHDOG_FAST_FOR_MS = 60000
 /** A recreated player gets this long to come up before it's recreated again. */
 const RECREATE_AFTER_MS = 20000
+/** Reloading the API script more often than this doesn't help (and each try is a <script> tag). */
+const SCRIPT_RETRIES = 5
+const RETRY_SCRIPT_ID = 'syn-yt-api-retry'
 
 interface Options {
   /** The owner's ref to the active deck's player (kept up to date by the decks). */
@@ -159,20 +162,28 @@ export function useDecks({ playerRef, enabled, applyGain, onActiveReady }: Optio
     if (player) return
     const since = Date.now()
     let lastRecreate = since
+    let scriptTries = 0
     let timer: ReturnType<typeof setTimeout>
     const check = () => {
       if (playerRef.current) return
       const now = Date.now()
       const yt = (window as unknown as { YT?: { Player?: unknown } }).YT
       if (typeof yt?.Player !== 'function') {
-        console.warn('The YouTube player API did not load; trying again')
-        const script = document.createElement('script')
-        script.src = 'https://www.youtube.com/iframe_api'
-        script.async = true
-        document.head.appendChild(script)
+        if (scriptTries < SCRIPT_RETRIES) {
+          scriptTries++
+          console.warn('The YouTube player API did not load; trying again')
+          // One retry tag at a time: the previous attempt's is replaced, never piled up.
+          document.getElementById(RETRY_SCRIPT_ID)?.remove()
+          const script = document.createElement('script')
+          script.id = RETRY_SCRIPT_ID
+          script.src = 'https://www.youtube.com/iframe_api'
+          script.async = true
+          document.head.appendChild(script)
+        }
       } else if (now - lastRecreate >= RECREATE_AFTER_MS) {
         console.warn('The YouTube player did not start; recreating it')
         lastRecreate = now
+        decksRef.current = [null, null] // the old players are destroyed with their iframes: drop them
         setEpoch((e) => e + 1)
         return // the new player's own watchdog run takes over
       }

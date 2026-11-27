@@ -300,7 +300,7 @@ func TestForYouClient(t *testing.T) {
 		okHandler(w, nil)
 	})
 	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
-	songs, err := c.ForYou(context.Background(), 25, []string{"aaaaaaaaaaa", "bbbbbbbbbbb"}, true)
+	songs, err := c.ForYou(context.Background(), 25, []string{"aaaaaaaaaaa", "bbbbbbbbbbb"}, true, "")
 	if err != nil || len(songs) != 1 || f.last.Load().(string) != "/foryou?exclude=aaaaaaaaaaa%2Cbbbbbbbbbbb&limit=25&videos=true" {
 		t.Fatalf("foryou = %v %v (%v)", songs, err, f.last.Load())
 	}
@@ -308,7 +308,7 @@ func TestForYouClient(t *testing.T) {
 		t.Fatal("for-you tracks must be recorded in the catalog")
 	}
 	connected = false
-	_, err = c.ForYou(context.Background(), 25, nil, true)
+	_, err = c.ForYou(context.Background(), 25, nil, true, "")
 	if !errors.Is(err, ErrNotConnected) || ErrNotConnected.ErrorCode() != "not_connected" {
 		t.Fatalf("not connected err = %v", err)
 	}
@@ -327,16 +327,22 @@ func TestLikeStatusAndRate(t *testing.T) {
 		}
 	})
 	c := NewClient(f.srv.URL, time.Second, NewCache(time.Minute, 10))
-	liked, err := c.LikeStatus(context.Background(), "aaaaaaaaaaa")
-	if err != nil || !liked {
-		t.Fatalf("like status = %v %v", liked, err)
+	rating, err := c.Rating(context.Background(), "aaaaaaaaaaa")
+	if err != nil || rating != RatingLike {
+		t.Fatalf("rating = %v %v", rating, err)
 	}
-	if err := c.Rate(context.Background(), "aaaaaaaaaaa", false); err != nil || !strings.Contains(lastBody, `"rating":"INDIFFERENT"`) {
+	if err := c.Rate(context.Background(), "aaaaaaaaaaa", RatingDislike); err != nil || !strings.Contains(lastBody, `"rating":"DISLIKE"`) {
+		t.Fatalf("dislike: %v body=%s", err, lastBody)
+	}
+	if err := c.Rate(context.Background(), "aaaaaaaaaaa", "meh"); err == nil {
+		t.Fatal("unknown rating must fail")
+	}
+	if err := c.Rate(context.Background(), "aaaaaaaaaaa", RatingNone); err != nil || !strings.Contains(lastBody, `"rating":"INDIFFERENT"`) {
 		t.Fatalf("rate: %v body=%s", err, lastBody)
 	}
 	nc := newFake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
 	c2 := NewClient(nc.srv.URL, time.Second, NewCache(time.Minute, 10))
-	if _, err := c2.LikeStatus(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrNotConnected) {
+	if _, err := c2.Rating(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("not connected: %v", err)
 	}
 }
@@ -361,10 +367,10 @@ func TestLyricsAndLoginExpired(t *testing.T) {
 	if _, err := c.Lyrics(context.Background(), "nonenonenon", "", "", 0); !errors.Is(err, ErrNoLyrics) {
 		t.Fatalf("no lyrics: %v", err)
 	}
-	if _, err := c.LikeStatus(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrLoginExpired) || ErrLoginExpired.ErrorCode() != "login_expired" {
+	if _, err := c.Rating(context.Background(), "aaaaaaaaaaa"); !errors.Is(err, ErrLoginExpired) || ErrLoginExpired.ErrorCode() != "login_expired" {
 		t.Fatalf("expired login: %v", err)
 	}
-	if _, err := c.ForYou(context.Background(), 5, nil, true); !errors.Is(err, ErrLoginExpired) {
+	if _, err := c.ForYou(context.Background(), 5, nil, true, ""); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("expired login (foryou): %v", err)
 	}
 }

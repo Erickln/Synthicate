@@ -32,6 +32,7 @@ class HealthBody(BaseModel):
 
 class LikeStatusBody(CamelModel):
     liked: bool
+    disliked: bool = False
 
 
 class HistoryBody(CamelModel):

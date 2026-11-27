@@ -108,6 +108,50 @@ export const en = {
   like: {
     like: 'Like on YouTube Music',
     unlike: 'Remove like on YouTube Music',
+    dislike: 'Dislike on YouTube Music: skips the song, and autoplay never plays it again',
+    undislike: 'Remove dislike on YouTube Music',
+  },
+
+  join: {
+    joined: (nickname: string | undefined, role: string) =>
+      `${nickname?.trim() || 'A guest'} joined the party${role === 'cohost' ? ' (co-host)' : role === 'moderator' ? ' (moderator)' : ''}`,
+  },
+
+  settings: {
+    perPerson: 'Limit',
+    hostAudio: 'Host audio',
+    videos: 'Videos',
+  },
+
+  autoplay: {
+    label: 'Autoplay',
+    short: { familiar: 'Familiar', discover: 'Discover', deepcuts: 'Deep cuts', party: 'Party', chill: 'Chill' } as Record<string, string>,
+    tip: 'What autoplay picks when nobody requests a song. Changing it replaces the autoplay songs nobody voted for.',
+    needsAccount: '(needs your YouTube Music account)',
+    styles: {
+      familiar: 'Familiar: songs you know',
+      discover: 'Discover: new to you',
+      deepcuts: 'Deep cuts: B-sides of artists you love',
+      party: 'Party: upbeat party hits',
+      chill: 'Chill: laid-back',
+    } as Record<string, string>,
+  },
+
+  hostAudio: {
+    label: 'Play music only on this PC',
+    tip: 'Host Audio Mode: guests stop playing the music on their own devices and use the page as a remote (search, add, vote). Turn it off to let everyone listen along again.',
+    badge: 'Playing on the host’s speakers',
+    remote: 'Jukebox remote: the music plays on the host’s device. Add songs and vote here.',
+  },
+
+  chaos: {
+    on: 'Chaos Mode unlocked. You asked for this.',
+    off: 'Chaos Mode off',
+    title: 'Chaos Mode',
+    enabled: 'On',
+    intensity: 'Intensity',
+    levels: ['Subtle', 'Lively', 'Wild', 'Annoying', 'Very, Very Annoying'],
+    turnOff: 'Turn Chaos Mode off',
   },
 
   playNow: {

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { t } from '../i18n/en'
 import type { ConnStatus } from '../lib/socket'
-import type { EndReason, ErrorCode, PlayedItem, QueueItem, Role, RosterUser, ServerMessage } from '../types/ws'
+import type { AutoplayStyle, EndReason, ErrorCode, PlayedItem, QueueItem, Role, RosterUser, ServerMessage } from '../types/ws'
 
 export interface Toast {
   id: number
@@ -19,6 +19,9 @@ export interface RoomData {
   /** Max waiting songs per guest; 0 = unlimited. */
   songLimit: number
   acceptVideos: boolean
+  autoplayStyle: AutoplayStyle
+  /** Host Audio Mode: music plays only on the host's device (guests get a jukebox remote). */
+  hostAudioOnly: boolean
   /** People connected right now (one entry per person). */
   roster: RosterUser[]
   nowPlaying: QueueItem | null
@@ -38,7 +41,7 @@ export interface RoomData {
   /** Last error code from the server, with its requestId, for actions waiting on a result. */
   lastError: { code: ErrorCode; requestId?: string } | null
   /** Host tab only: like state of the current song on the connected YouTube Music account. */
-  like: { videoId: string; liked: boolean; available: boolean; expired?: boolean } | null
+  like: { videoId: string; liked: boolean; disliked?: boolean; available: boolean; expired?: boolean } | null
 }
 
 export const initialRoomData: RoomData = {
@@ -50,6 +53,8 @@ export const initialRoomData: RoomData = {
   locked: false,
   songLimit: 0,
   acceptVideos: true,
+  autoplayStyle: 'familiar',
+  hostAudioOnly: false,
   roster: [],
   nowPlaying: null,
   history: [],
@@ -78,6 +83,8 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
           locked: msg.payload.locked,
           songLimit: msg.payload.songLimit ?? 0,
           acceptVideos: msg.payload.acceptVideos ?? true,
+          autoplayStyle: msg.payload.autoplayStyle ?? 'familiar',
+          hostAudioOnly: msg.payload.hostAudioOnly ?? false,
           synced: true,
         },
       }
@@ -87,6 +94,8 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
       return { patch: { role: msg.payload.role } }
     case 'like_status':
       return { patch: { like: msg.payload } }
+    case 'person_joined':
+      return { patch: {}, toast: { text: t.join.joined(msg.payload.nickname, msg.payload.role), kind: 'info' } }
     case 'import_done':
       return { patch: {}, toast: { text: t.host.importDone(msg.payload.title, msg.payload.added, msg.payload.skipped), kind: 'info' } }
     case 'now_playing':

@@ -11,6 +11,7 @@ export class FxEngine {
   private prev = new WeakMap<Particle, { x: number; y: number }>()
   private raf = 0
   private timers = new Set<ReturnType<typeof setTimeout>>()
+  private destroyed = false
   private canvas: HTMLCanvasElement
   private ghosts: HTMLElement
 
@@ -33,6 +34,7 @@ export class FxEngine {
       scale,
       spawn: (p) => this.spawn(p),
       later: (ms, fn) => {
+        if (this.destroyed) return
         const id = setTimeout(() => {
           this.timers.delete(id)
           fn()
@@ -44,12 +46,14 @@ export class FxEngine {
   }
 
   spawn(p: Particle) {
-    if (this.particles.length >= MAX_PARTICLES) return
+    // After destroy() (effects turned off, page left) nothing may start a new frame loop.
+    if (this.destroyed || this.particles.length >= MAX_PARTICLES) return
     this.particles.push(p)
     if (!this.raf) this.raf = requestAnimationFrame(this.tick)
   }
 
   private ghost(rect: Rect, g: Ghost, className: string, durationMs: number) {
+    if (this.destroyed) return
     const el = document.createElement('div')
     el.className = `fx-ghost ${className}`
     el.style.cssText = `left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;animation-duration:${durationMs}ms`
@@ -179,6 +183,7 @@ export class FxEngine {
   }
 
   destroy() {
+    this.destroyed = true
     cancelAnimationFrame(this.raf)
     this.raf = 0
     this.timers.forEach(clearTimeout)

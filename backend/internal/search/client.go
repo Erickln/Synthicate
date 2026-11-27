@@ -211,8 +211,11 @@ func (c *Client) Lyrics(ctx context.Context, videoID, title, artist string, dura
 
 // ForYou returns tracks picked for the connected YouTube Music account (personalized autoplay).
 // ErrNotConnected when no account is connected. Implements hub.ForYou.
-func (c *Client) ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool) ([]room.Song, error) {
+func (c *Client) ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool, style string) ([]room.Song, error) {
 	q := url.Values{"limit": {strconv.Itoa(limit)}, "videos": {strconv.FormatBool(allowVideos)}}
+	if style != "" {
+		q.Set("style", style)
+	}
 	if len(exclude) > 0 {
 		q.Set("exclude", strings.Join(exclude, ","))
 	}
@@ -239,21 +242,40 @@ type playlistBody struct {
 
 // LikeStatus reports whether the connected YouTube Music account likes videoID.
 // ErrNotConnected without an account. Implements hub.Account.
-func (c *Client) LikeStatus(ctx context.Context, videoID string) (bool, error) {
+// Ratings of a song on the connected account (host Like / Dislike).
+const (
+	RatingLike    = "like"
+	RatingDislike = "dislike"
+	RatingNone    = "none"
+)
+
+var ytRating = map[string]string{RatingLike: "LIKE", RatingDislike: "DISLIKE", RatingNone: "INDIFFERENT"}
+
+// Rating is the connected account's rating of videoID: like, dislike or none. Implements hub.Account.
+func (c *Client) Rating(ctx context.Context, videoID string) (string, error) {
 	var out struct {
-		Liked bool `json:"liked"`
+		Liked    bool `json:"liked"`
+		Disliked bool `json:"disliked"`
 	}
 	err := c.callJSON(ctx, http.MethodGet, "/likestatus?"+url.Values{"videoId": {videoID}}.Encode(), nil, &out)
-	return out.Liked, err
+	switch {
+	case err != nil:
+		return RatingNone, err
+	case out.Liked:
+		return RatingLike, nil
+	case out.Disliked:
+		return RatingDislike, nil
+	}
+	return RatingNone, nil
 }
 
-// Rate likes (or clears the like of) videoID on the connected account. Implements hub.Account.
-func (c *Client) Rate(ctx context.Context, videoID string, like bool) error {
-	rating := "INDIFFERENT"
-	if like {
-		rating = "LIKE"
+// Rate likes, dislikes or clears the rating of videoID on the connected account. Implements hub.Account.
+func (c *Client) Rate(ctx context.Context, videoID, rating string) error {
+	yt, ok := ytRating[rating]
+	if !ok {
+		return fmt.Errorf("unknown rating %q", rating)
 	}
-	body, _ := json.Marshal(map[string]string{"videoId": videoID, "rating": rating})
+	body, _ := json.Marshal(map[string]string{"videoId": videoID, "rating": yt})
 	return c.callJSON(ctx, http.MethodPost, "/rate", body, nil)
 }
 

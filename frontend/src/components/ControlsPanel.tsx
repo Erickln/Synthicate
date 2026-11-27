@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { t } from '../i18n/en'
-import { SONG_LIMITS } from '../types/ws'
+import { AUTOPLAY_STYLES, SONG_LIMITS, styleNeedsAccount, type AutoplayStyle } from '../types/ws'
+import { Tip } from './ui/Tip'
 import { CloseIcon, ListIcon, LockIcon, PauseIcon, PlayIcon, RestartIcon, SkipIcon, SlidersIcon, UnlockIcon } from './icons'
 
 /** Controls everyone with power over the party shares (host and moderators). */
@@ -26,6 +27,21 @@ export interface HostControlProps {
   onEnd: () => void
   /** Replaces the plain playlist-link form (the host's search-or-import box). */
   searchBox?: ReactNode
+  autoplayStyle: AutoplayStyle
+  onAutoplayStyle: (style: AutoplayStyle) => void
+  /** Is a YouTube Music account connected? (labels the styles that need one; unknown = undefined) */
+  account?: boolean
+  hostAudio: boolean
+  onHostAudio: (on: boolean) => void
+}
+
+const setting = (compact: boolean) =>
+  `flex min-h-11 items-center justify-between rounded-2xl bg-surface-2 font-semibold ${compact ? 'shrink-0 gap-1.5 whitespace-nowrap px-2 text-sm' : 'gap-2 px-3 text-base'}`
+
+/** The Autoplay tooltip: what it does, and each style (with the ones that need the account). */
+function styleTip(account: boolean | undefined): string {
+  const lines = AUTOPLAY_STYLES.map((st) => `${t.autoplay.styles[st]}${account === false && styleNeedsAccount(st) ? ` ${t.autoplay.needsAccount}` : ''}`)
+  return `${t.autoplay.tip} ${lines.join(' · ')}`
 }
 
 /**
@@ -80,35 +96,76 @@ export function ControlsPanel({
         )}
       </div>
 
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="flex min-h-11 items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-base font-semibold">
-          {t.host.controls.songLimit}
-          <select
-            value={c.songLimit}
-            disabled={c.disabled}
-            onChange={(e) => c.onSongLimit(Number(e.target.value))}
-            className="rounded-xl bg-white/10 px-2.5 py-1 font-bold outline-none focus:ring-2 focus:ring-accent"
-            data-testid={id('song-limit')}
-          >
-            {SONG_LIMITS.map((n) => (
-              <option key={n} value={n}>
-                {n === 0 ? t.host.controls.unlimited : n}
-              </option>
-            ))}
-          </select>
-        </label>
-        {host && (
-          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-2xl bg-surface-2 px-3 text-base font-semibold">
-            {t.host.controls.acceptVideos}
-            <input
-              type="checkbox"
-              checked={host.acceptVideos}
+      {/* Settings. The host's four fit one compact row (the 1050x900 window has no height to
+          spare); tooltips carry the full explanations. */}
+      <div className={host ? 'flex flex-wrap gap-1.5' : 'grid gap-2 sm:grid-cols-2'}>
+        <Tip attach text={t.host.controls.songLimit}>
+          <label className={setting(!!host)}>
+            {host ? t.settings.perPerson : t.host.controls.songLimit}
+            <select
+              value={c.songLimit}
               disabled={c.disabled}
-              onChange={(e) => host.onAcceptVideos(e.target.checked)}
-              className="h-5 w-5 accent-accent"
-              data-testid="ctl-accept-videos"
-            />
+              onChange={(e) => c.onSongLimit(Number(e.target.value))}
+              className={`rounded-xl bg-white/10 py-1 font-bold outline-none focus:ring-2 focus:ring-accent ${host ? 'px-1' : 'px-2'}`}
+              data-testid={id('song-limit')}
+            >
+              {SONG_LIMITS.map((n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? t.host.controls.unlimited : n}
+                </option>
+              ))}
+            </select>
           </label>
+        </Tip>
+        {host && (
+          <Tip attach text={styleTip(host.account)}>
+            <label className={`${setting(true)} flex-1`}>
+              {t.autoplay.label}
+              <select
+                value={host.autoplayStyle}
+                disabled={c.disabled}
+                onChange={(e) => host.onAutoplayStyle(e.target.value as AutoplayStyle)}
+                className="min-w-0 flex-1 rounded-xl bg-white/10 px-1 py-1 font-bold outline-none focus:ring-2 focus:ring-accent [&>option]:bg-surface"
+                data-testid="ctl-autoplay-style"
+              >
+                {AUTOPLAY_STYLES.map((st) => (
+                  <option key={st} value={st} disabled={host.account === false && styleNeedsAccount(st)}>
+                    {t.autoplay.short[st]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </Tip>
+        )}
+        {host && (
+          <Tip attach text={t.hostAudio.tip}>
+            <label className={`${setting(true)} cursor-pointer`}>
+              {t.settings.hostAudio}
+              <input
+                type="checkbox"
+                checked={host.hostAudio}
+                disabled={c.disabled}
+                onChange={(e) => host.onHostAudio(e.target.checked)}
+                className="h-5 w-5 shrink-0 accent-accent"
+                data-testid="ctl-host-audio"
+              />
+            </label>
+          </Tip>
+        )}
+        {host && (
+          <Tip attach text={t.host.controls.acceptVideos}>
+            <label className={`${setting(true)} cursor-pointer`}>
+              {t.settings.videos}
+              <input
+                type="checkbox"
+                checked={host.acceptVideos}
+                disabled={c.disabled}
+                onChange={(e) => host.onAcceptVideos(e.target.checked)}
+                className="h-5 w-5 shrink-0 accent-accent"
+                data-testid="ctl-accept-videos"
+              />
+            </label>
+          </Tip>
         )}
       </div>
 

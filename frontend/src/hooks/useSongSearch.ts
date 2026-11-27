@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, searchSongs } from '../lib/api'
 import { MIN_QUERY, normalizeQuery } from '../lib/guest'
+import { LruCache } from '../lib/lru'
 import type { Song } from '../types/ws'
 
 export type SearchStatus = 'idle' | 'short' | 'loading' | 'done' | 'error'
@@ -25,7 +26,7 @@ interface Settled {
 export function useSongSearch(raw: string, delay = 350): SearchResult {
   const query = normalizeQuery(raw)
   const [settled, setSettled] = useState<Settled | null>(null)
-  const cache = useRef(new Map<string, Song[]>())
+  const cache = useRef(new LruCache<string, Song[]>(50))
 
   useEffect(() => {
     if (query.length < MIN_QUERY) return

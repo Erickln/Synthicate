@@ -396,7 +396,9 @@ async def mix(
 HOME_TTL = 3600.0
 POOL_TTL = 1800.0
 _home_cache: dict[str, Any] = {"at": 0.0, "mixes": [], "seeds": []}
-_pool_cache: dict[str, Any] = {"at": 0.0, "pool": []}
+_pool_cache: dict[str, Any] = {"at": 0.0, "pool": [], "liked": [], "history": []}
+# Pools of the other autoplay styles (one entry per style, so bounded).
+_style_cache: dict[str, dict[str, Any]] = {}
 # Personal mixes in order of how familiar they are. Discover Mix / New Release Mix are, by design,
 # music the account hasn't heard: they're skipped (they made autoplay feel random).
 _MIX_RANK = ("supermix", "my mix", "archive")
@@ -454,15 +456,26 @@ def _first_artist(track: dict) -> str:
     return ""
 
 
+def blend(*sources: list[dict]) -> list[dict]:
+    """Shuffle each source, then take from them in turn: a big source (500 liked songs) no longer
+    drowns the small ones (history, mixes), so autoplay sounds less like one long playlist."""
+    shuffled = [random.sample(src, len(src)) for src in sources if src]
+    out: list[dict] = []
+    for i in range(max((len(src) for src in shuffled), default=0)):
+        out.extend(src[i] for src in shuffled if i < len(src))
+    return out
+
+
 def familiar_pool(liked: list[dict], history: list[dict], mixes: list[list[dict]]) -> list[dict]:
     """Songs the account knows: its liked songs and listening history, plus personal-mix tracks by
     artists it already likes or listens to (mixes also slip in strangers; those are dropped unless
-    there's too little else to play)."""
-    known = [t for t in liked + history if isinstance(t, dict)]
-    artists = {a for a in (_first_artist(t) for t in known) if a}
+    there's too little else to play). Blended, so likes, history and mixes take turns."""
+    liked = [t for t in liked if isinstance(t, dict)]
+    history = [t for t in history if isinstance(t, dict)]
+    artists = {a for a in (_first_artist(t) for t in liked + history) if a}
     mix_tracks = [t for m in mixes for t in m if isinstance(t, dict)]
     familiar_mix = [t for t in mix_tracks if _first_artist(t) in artists]
-    pool = known + familiar_mix
+    pool = blend(liked, history, familiar_mix)
     if len(pool) < 40:  # a brand-new account: take the mixes as they are
         pool += mix_tracks
     seen: set[str] = set()
@@ -505,28 +518,190 @@ async def cached_pool(auth: YTMusic, settings: Settings) -> list[dict]:
     mixes = [list(m.get("tracks") or []) for m in mix_results if isinstance(m, dict)]
     pool = familiar_pool(liked, history, mixes)
     if pool:
-        _pool_cache.update(at=now, pool=pool)
+        _pool_cache.update(at=now, pool=pool, liked=liked, history=history)
+    return pool
+
+
+# --- Autoplay styles --------------------------------------------------------------------------
+
+STYLES = ("familiar", "discover", "deepcuts", "party", "chill")
+ACCOUNT_STYLES = ("familiar", "discover", "deepcuts")
+# YouTube Music mood categories behind the anonymous styles.
+_STYLE_MOODS = {"party": ("party", "energize"), "chill": ("chill", "focus")}
+
+
+def spread_artists(songs: list[Song], limit: int, per_artist: int = 2) -> list[Song]:
+    """Pick up to `limit` songs, in order of preference, so a batch doesn't sound like one artist:
+    first at most `per_artist` per artist and never the same artist twice in a row; if that leaves
+    too few, lift the per-artist cap; only a tiny pool may repeat an artist back to back."""
+    def artist(x: Song) -> str:
+        return x.artist.split(",")[0].strip().lower() or x.video_id
+
+    picked: list[Song] = []
+    counts: dict[str, int] = {}
+    remaining = list(songs)
+    for cap, no_repeat in ((per_artist, True), (None, True), (None, False)):
+        progress = True
+        while progress and len(picked) < limit and remaining:
+            progress = False
+            for song in list(remaining):
+                if len(picked) >= limit:
+                    break
+                a = artist(song)
+                if cap is not None and counts.get(a, 0) >= cap:
+                    continue
+                if no_repeat and picked and artist(picked[-1]) == a:
+                    continue
+                picked.append(song)
+                counts[a] = counts.get(a, 0) + 1
+                remaining.remove(song)
+                progress = True
+    return picked
+
+
+def known_ids(liked: list[dict], history: list[dict]) -> set[str]:
+    return {t["videoId"] for t in liked + history if isinstance(t, dict) and isinstance(t.get("videoId"), str)}
+
+
+def _tracks(raw: Any) -> list[dict]:
+    return [t for t in (raw or {}).get("tracks") or [] if isinstance(t, dict)] if isinstance(raw, dict) else []
+
+
+async def _gather_ok(calls: list[Any]) -> list[Any]:
+    """Run upstream calls together; failed ones are skipped (a style pool is best-effort)."""
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    for r in results:
+        if isinstance(r, ApiError) and r.code == "login_expired":
+            raise r
+    return [r for r in results if not isinstance(r, BaseException)]
+
+
+async def discover_pool(auth: YTMusic, settings: Settings) -> list[dict]:
+    """Music new to the account: its Discover / New Release mixes and the radio of a few of its
+    liked songs, minus anything it already liked or played."""
+    await cached_pool(auth, settings)  # loads liked + history
+    liked, history = _pool_cache["liked"], _pool_cache["history"]
+    known = known_ids(liked, history)
+    home = await call_upstream(lambda: auth.get_home(limit=12), settings, "home", timeout=settings.search_timeout_seconds * 2)
+    discover_mixes = [
+        item["playlistId"]
+        for section in (home if isinstance(home, list) else [])
+        if isinstance(section, dict)
+        for item in section.get("contents") or []
+        if isinstance(item, dict) and str(item.get("playlistId") or "").startswith("RDTMAK")
+        and any(k in str(item.get("title") or "").lower() for k in _MIX_SKIP)
+    ]
+    seeds = [t["videoId"] for t in random.sample(liked, min(4, len(liked))) if isinstance(t.get("videoId"), str)]
+    calls = [call_upstream(lambda pid=pid: auth.get_watch_playlist(playlistId=pid, limit=50), settings, "discover mix") for pid in discover_mixes[:2]]
+    calls += [call_upstream(lambda v=v: auth.get_watch_playlist(videoId=v, radio=True, limit=40), settings, "discover radio") for v in seeds]
+    found = [t for r in await _gather_ok(calls) for t in _tracks(r)]
+    return [t for t in blend(found) if t.get("videoId") not in known]
+
+
+async def deep_cuts_pool(auth: YTMusic, settings: Settings) -> list[dict]:
+    """Album tracks by the artists the account likes most that aren't their top songs and that the
+    account hasn't liked: the B-sides of artists it already loves."""
+    await cached_pool(auth, settings)
+    liked, history = _pool_cache["liked"], _pool_cache["history"]
+    known = known_ids(liked, history)
+    counts: dict[str, int] = {}
+    for t in liked + history:
+        artists = t.get("artists") if isinstance(t, dict) else None
+        aid = artists[0].get("id") if isinstance(artists, list) and artists and isinstance(artists[0], dict) else None
+        if isinstance(aid, str) and aid:
+            counts[aid] = counts.get(aid, 0) + 1
+    top = sorted(counts, key=counts.get, reverse=True)[:15]
+    chosen = random.sample(top, min(6, len(top)))
+    artists = await _gather_ok([call_upstream(lambda a=a: auth.get_artist(a), settings, "deep cuts artist") for a in chosen])
+    top_songs: set[str] = set()
+    albums: list[str] = []
+    for art in artists:
+        if not isinstance(art, dict):
+            continue
+        top_songs |= {x.get("videoId") for x in ((art.get("songs") or {}).get("results") or []) if isinstance(x, dict)}
+        results = [a.get("browseId") for a in ((art.get("albums") or {}).get("results") or []) if isinstance(a, dict) and a.get("browseId")]
+        albums += random.sample(results, min(2, len(results)))
+    found: list[dict] = []
+    for album in await _gather_ok([call_upstream(lambda b=b: auth.get_album(b), settings, "deep cuts album") for b in albums]):
+        if not isinstance(album, dict):
+            continue
+        art = album.get("thumbnails")
+        for t in album.get("tracks") or []:
+            if isinstance(t, dict) and t.get("isAvailable", True) is not False:
+                found.append({**t, "thumbnails": t.get("thumbnails") or art, "videoType": t.get("videoType") or "MUSIC_VIDEO_TYPE_ATV"})
+    return [t for t in blend(found) if t.get("videoId") not in known | top_songs]
+
+
+async def mood_pool(style: str, anon: YTMusic, settings: Settings) -> list[dict]:
+    """Tracks from YouTube Music's public mood playlists ("Party", "Chill"…): no account needed.
+    Songs by artists the account knows (when one is connected) come first."""
+    cats = await call_upstream(lambda: anon.get_mood_categories(), settings, "moods")
+    wanted = _STYLE_MOODS[style]
+    params = [
+        c["params"]
+        for section in (cats.values() if isinstance(cats, dict) else [])
+        for c in section
+        if isinstance(c, dict) and str(c.get("title") or "").lower() in wanted and c.get("params")
+    ]
+    lists = await _gather_ok([call_upstream(lambda p=p: anon.get_mood_playlists(p), settings, "mood playlists") for p in params])
+    playlist_ids = [x["playlistId"] for pl in lists for x in (pl or []) if isinstance(x, dict) and x.get("playlistId")]
+    chosen = random.sample(playlist_ids, min(5, len(playlist_ids)))
+    found = [t for r in await _gather_ok([call_upstream(lambda pid=pid: anon.get_playlist(pid, limit=60), settings, "mood playlist") for pid in chosen]) for t in _tracks(r)]
+    artists = {a for a in (_first_artist(t) for t in _pool_cache["liked"] + _pool_cache["history"] if isinstance(t, dict)) if a}
+    mixed = blend(found)
+    return [t for t in mixed if _first_artist(t) in artists] + [t for t in mixed if _first_artist(t) not in artists]
+
+
+async def style_pool(style: str, anon: YTMusic, auth: YTMusic | None, settings: Settings) -> list[dict]:
+    if style == "familiar":
+        return await cached_pool(auth, settings)  # type: ignore[arg-type]
+    now = time.monotonic()
+    hit = _style_cache.get(style)
+    if hit and hit["pool"] and now - hit["at"] < POOL_TTL:
+        return list(hit["pool"])
+    if style == "discover":
+        pool = await discover_pool(auth, settings)  # type: ignore[arg-type]
+    elif style == "deepcuts":
+        pool = await deep_cuts_pool(auth, settings)  # type: ignore[arg-type]
+    else:
+        pool = await mood_pool(style, anon, settings)
+    if pool:
+        _style_cache[style] = {"at": now, "pool": pool}
+    elif hit and hit["pool"]:
+        return list(hit["pool"])  # YouTube hiccuped: keep the last known pool
     return pool
 
 
 @app.get("/foryou", response_model=list[Song], responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
 async def for_you(
+    ytm: YTMDep,
     auth: YTMAuthDep,
     settings: SettingsDep,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 25,
-    exclude: Annotated[str, Query(max_length=12 * 400)] = "",
+    exclude: Annotated[str, Query(max_length=12 * 800)] = "",
     videos: Annotated[bool, Query()] = True,
+    style: Annotated[str, Query()] = "familiar",
 ) -> list[Song]:
-    """Songs the connected account knows (likes, history, familiar artists from its personal mixes),
-    shuffled; never the IDs in `exclude` (already queued or just played), songs over music videos."""
-    if auth is None:
+    """Autoplay picks in the room's style (familiar, discover, deepcuts need the connected account;
+    party and chill come from public mood playlists). Never the IDs in `exclude` (queued, recently
+    played, disliked), songs over music videos, spread across artists."""
+    if style not in STYLES:
+        raise ApiError(400, "invalid_style", f"style must be one of {', '.join(STYLES)}")
+    if auth is None and style in ACCOUNT_STYLES:
         raise ApiError(409, "not_connected", "no YouTube Music account is connected")
-    pool = await cached_pool(auth, settings)
+    pool = await style_pool(style, ytm, auth, settings)
     skip = {v for v in exclude.split(",") if VIDEO_ID_RE.match(v)}
-    shuffled = random.sample(pool, len(pool))
-    fresh = normalize(shuffled, max_seconds=settings.max_duration_seconds, limit=len(shuffled) or 1, exclude=skip)
+    if style == "familiar":
+        # Already blended (likes, history and mixes take turns): keep that order, from a random point.
+        k = random.randrange(len(pool)) if pool else 0
+        ordered = pool[k:] + pool[:k]
+    else:
+        ordered = random.sample(pool, len(pool))
+    playable = [t for t in ordered if t.get("isAvailable") is not False]
+    fresh = normalize(playable, max_seconds=settings.max_duration_seconds, limit=len(playable) or 1, exclude=skip)
     songs = [x for x in fresh if x.kind == "song"]
-    return prefer_songs(songs + [x for x in fresh if x.kind != "song"], limit, allow_videos=videos)
+    preferred = prefer_songs(songs + [x for x in fresh if x.kind != "song"], len(fresh) or 1, allow_videos=videos)
+    return spread_artists(preferred, limit)
 
 
 # --- Host "like" on the connected account ----------------------------------------------------
@@ -544,7 +719,7 @@ async def like_status(
     settings: SettingsDep,
     video_id: Annotated[str, Query(alias="videoId")] = "",
 ) -> LikeStatusBody:
-    """Whether the connected account likes this song (YouTube Music's own like)."""
+    """The connected account's rating of this song (YouTube Music's own like / dislike)."""
     account = require_account(auth)
     vid = video_id.strip()
     if not VIDEO_ID_RE.match(vid):
@@ -552,7 +727,8 @@ async def like_status(
     raw = await call_upstream(lambda: account.get_watch_playlist(videoId=vid, limit=1), settings, "like status")
     tracks = raw.get("tracks") or [] if isinstance(raw, dict) else []
     track = next((t for t in tracks if isinstance(t, dict) and t.get("videoId") == vid), None)
-    return LikeStatusBody(liked=bool(track and track.get("likeStatus") == "LIKE"))
+    status = track.get("likeStatus") if track else None
+    return LikeStatusBody(liked=status == "LIKE", disliked=status == "DISLIKE")
 
 
 @app.post("/rate", response_model=LikeStatusBody, responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})
@@ -562,10 +738,10 @@ async def rate(auth: YTMAuthDep, settings: SettingsDep, body: RateBody) -> LikeS
     vid = body.video_id.strip()
     if not VIDEO_ID_RE.match(vid):
         raise ApiError(400, "invalid_video_id", "videoId must be an 11-character YouTube ID")
-    if body.rating not in ("LIKE", "INDIFFERENT"):
-        raise ApiError(400, "invalid_rating", "rating must be LIKE or INDIFFERENT")
+    if body.rating not in ("LIKE", "DISLIKE", "INDIFFERENT"):
+        raise ApiError(400, "invalid_rating", "rating must be LIKE, DISLIKE or INDIFFERENT")
     await call_upstream(lambda: account.rate_song(vid, body.rating), settings, "rate song")
-    return LikeStatusBody(liked=body.rating == "LIKE")
+    return LikeStatusBody(liked=body.rating == "LIKE", disliked=body.rating == "DISLIKE")
 
 
 @app.post("/history", response_model=HistoryAddedBody, responses={**ERROR_RESPONSES, 409: {"model": ErrorBody}})

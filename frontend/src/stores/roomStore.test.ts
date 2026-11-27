@@ -10,8 +10,17 @@ describe('applyServerMessage', () => {
     })
     const q = [item('a')]
     expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: true, songLimit: 2, acceptVideos: false } }).patch).toEqual({
-      queue: q, locked: true, songLimit: 2, acceptVideos: false, synced: true,
+      queue: q, locked: true, songLimit: 2, acceptVideos: false, autoplayStyle: 'familiar', hostAudioOnly: false, synced: true,
     })
+    expect(applyServerMessage(s0, { type: 'queue_updated', payload: { queue: q, locked: false, songLimit: 0, acceptVideos: true, autoplayStyle: 'party', hostAudioOnly: true } }).patch).toMatchObject({
+      autoplayStyle: 'party', hostAudioOnly: true,
+    })
+  })
+  it('person_joined (host tab only) becomes a toast, not state', () => {
+    const r = applyServerMessage(s0, { type: 'person_joined', payload: { nickname: 'Ana', role: 'guest' } })
+    expect(r.patch).toEqual({})
+    expect(r.toast).toEqual({ text: 'Ana joined the party', kind: 'info' })
+    expect(applyServerMessage(s0, { type: 'person_joined', payload: { role: 'cohost' } }).toast?.text).toBe('A guest joined the party (co-host)')
   })
   it('records whether the first now_playing snapshot had a song, only once', () => {
     const first = applyServerMessage(s0, { type: 'now_playing', payload: { item: item('a'), paused: false, positionMs: 0, serverTime: 1 } }).patch

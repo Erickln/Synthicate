@@ -215,6 +215,14 @@ try {
   const fadeFrom = await host.locator('[data-testid=now-title]').textContent()
   const carlaListening = (await carla.getAttribute('[data-testid=listen-player]', 'data-status')) === 'playing'
   host.once('crash', () => console.log('    debug: the host page crashed'))
+  // The host's "click for sound" check runs 2.5 s after each song load; in this busy headless
+  // browser it can trip (and the host correctly never crossfades while its sound is blocked).
+  // Let it pass and clear it first: on the real host tab, a click does the same.
+  await sleep(3000)
+  for (let i = 0; i < 3 && (await host.getAttribute('[data-testid=player]', 'data-sound-blocked')) === 'true'; i++) {
+    await unlockHostSound(host)
+    await sleep(500)
+  }
   const seekDuration = await host.evaluate(() => window.__synHost?.seekNearEnd(7))
   if (!(seekDuration > 7)) console.log('    debug: seekNearEnd got duration', seekDuration)
   let sawHostFade = false
@@ -246,7 +254,8 @@ try {
   if (changedAt === null) console.log('    debug: no song change;', JSON.stringify({ hook: await host.evaluate(() => !!window.__synHost), state: await host.evaluate(() => window.__synHost?.lastState()), left: await host.evaluate(() => window.__synHost?.remaining()), banner: await host.locator('[data-testid=sound-banner]').count(), queue: await host.locator('[data-testid=queue-item]').count(), decks: await host.$$eval('[data-testid=player-deck]', (els) => els.map((e) => `${e.dataset.deck}:${e.dataset.active}:${e.dataset.ready}`)) }))
   // Live YouTube in a busy headless browser can keep buffering after a seek and never reach the
   // end: then the crossfade couldn't be exercised at all. Say so instead of blaming the crossfade.
-  const stuckBuffering = changedAt === null && (await host.evaluate(() => window.__synHost?.lastState())) === 3
+  // Live YouTube stalled after the seek (we had to seek again): nothing was playing to fade.
+  const stuckBuffering = (changedAt === null && (await host.evaluate(() => window.__synHost?.lastState())) === 3) || (reseeked && !sawHostFade)
   if (stuckBuffering) {
     console.log('    SKIPPED: the host player kept buffering after the seek (live YouTube), so the crossfade could not be checked this run')
   } else {

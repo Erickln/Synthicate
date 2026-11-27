@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ type (
 	cmdStop struct{}
 	cmdLike struct {
 		videoID   string
-		liked     bool
+		rating    string // like | dislike | none
 		available bool
 		expired   bool
 		err       error // a failed like/unlike (reported to the host)
@@ -87,6 +88,9 @@ type RoomHub struct {
 	likeFor     string // video whose like state was last sent to the host tab
 	historySent string // which Played list clients last got (see broadcastHistory)
 	listened    string // queue item already sent to the account's watch history (see maybeListened)
+	// lastSeen: when each person (public ID) last left, so a refresh or reconnect isn't announced
+	// to the host as a new arrival. Entries older than JoinQuietPeriod are pruned on every join.
+	lastSeen map[string]time.Time
 
 	persist *persister
 	cmds    chan any
@@ -251,7 +255,34 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 		rh.sendTo(c, encode(TypeHostStatus, HostStatusPayload{Connected: rh.hostAnnounced}))
 	}
 	rh.broadcastRoster()
+	rh.announceArrival(c, role)
 	rh.log.Info("client joined", "role", role, "publicId", c.publicID, "clients", len(rh.clients))
+}
+
+// JoinQuietPeriod: someone who left less than this long ago isn't announced again when they come
+// back (a refresh, a dropped connection, switching apps on a phone).
+const JoinQuietPeriod = 2 * time.Minute
+
+// announceArrival tells the host's own tab (and nobody else) that someone new entered the party.
+func (rh *RoomHub) announceArrival(c *Client, role string) {
+	now := rh.h.opts.Now()
+	for id, at := range rh.lastSeen {
+		if now.Sub(at) > JoinQuietPeriod {
+			delete(rh.lastSeen, id)
+		}
+	}
+	if c.isHost || rh.host == nil || c.publicID == rh.room.HostPublicID {
+		return
+	}
+	if _, recent := rh.lastSeen[c.publicID]; recent {
+		return
+	}
+	for other := range rh.clients {
+		if other != c && other.publicID == c.publicID {
+			return // another tab of someone already here
+		}
+	}
+	rh.sendTo(rh.host, encode(TypePersonJoined, PersonJoinedPayload{Nickname: c.nickname, Role: role}))
 }
 
 // roleOf: host connection > promoted moderator > guest.
@@ -553,24 +584,73 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		rh.broadcastRoster()
 		return false
 
-	case TypeHostLike:
-		var p LikePayload
-		if !decode(&p) {
-			return false
+	case TypeHostLike, TypeHostRate:
+		vid, rating := "", ""
+		if env.Type == TypeHostLike { // the older form: like on/off
+			var p LikePayload
+			if !decode(&p) {
+				return false
+			}
+			vid, rating = p.VideoID, RatingNone
+			if p.Like {
+				rating = RatingLike
+			}
+		} else {
+			var p RatePayload
+			if !decode(&p) {
+				return false
+			}
+			vid, rating = p.VideoID, p.Rating
 		}
 		acct := opts.Account
-		if acct == nil || !videoIDRe.MatchString(p.VideoID) {
-			fail(CodeInvalidMessage, "can't like that song")
+		if acct == nil || !videoIDRe.MatchString(vid) || (rating != RatingLike && rating != RatingDislike && rating != RatingNone) {
+			fail(CodeInvalidMessage, "can't rate that song")
 			return false
+		}
+		// A dislike acts right away, whatever YouTube answers: the song leaves (skipped if it's
+		// playing) and autoplay never brings it back this party.
+		if rating == RatingDislike {
+			r.Dislike(vid)
+			queueChanged = true
+			if r.NowPlaying != nil && r.NowPlaying.Song.VideoID == vid {
+				rh.advance(false)
+				nowChanged = true
+			}
+		} else if slices.Contains(r.Disliked, vid) {
+			r.Undislike(vid)
+			rh.persistNow()
 		}
 		ctx, reqID := rh.ctx, env.RequestID
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			err := acct.Rate(ctx, p.VideoID, p.Like)
-			rh.post(cmdLike{videoID: p.VideoID, liked: p.Like, available: true, err: err, reqID: reqID})
+			err := acct.Rate(ctx, vid, rating)
+			rh.post(cmdLike{videoID: vid, rating: rating, available: true, err: err, reqID: reqID})
 		}()
-		return false
+
+	case TypeHostStyle:
+		var p StylePayload
+		if !decode(&p) {
+			return false
+		}
+		if _, err := r.SetAutoplayStyle(p.Style); err != nil {
+			failErr(err)
+			return false
+		}
+		// Refill with the new style right away (dropped songs left room in the queue).
+		rh.forYouSkip, rh.exhausted, rh.refillRetryAt = "", nil, time.Time{}
+		rh.log.Info("autoplay style", "style", r.Style())
+		queueChanged = true
+
+	case TypeHostAudio:
+		var p HostAudioPayload
+		if !decode(&p) {
+			return false
+		}
+		if r.HostAudioOnly != p.On {
+			r.HostAudioOnly = p.On
+			queueChanged = true
+		}
 
 	case TypeHostImport:
 		var p ImportPayload
@@ -692,13 +772,16 @@ func (rh *RoomHub) maybeRefill() {
 	// likes) instead of the current song's radio, so one guest's request doesn't steer the party.
 	// It needs no seed song, so a brand-new party fills its queue (and starts playing) right away.
 	allowVideos := !r.RejectVideos
-	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != skipKey(seed) && now.UnixNano() >= rh.h.forYouOffUntil.Load() {
+	// Party and Chill come from public mood playlists: they work without an account too.
+	style := r.Style()
+	accountOK := !room.StyleNeedsAccount(style) || now.UnixNano() >= rh.h.forYouOffUntil.Load()
+	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != skipKey(seed) && accountOK {
 		rh.refilling = true
 		ctx, exclude := rh.ctx, r.AutoplayExclude()
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			songs, err := fy.ForYou(ctx, RadioLimit, exclude, allowVideos)
+			songs, err := fy.ForYou(ctx, RadioLimit, exclude, allowVideos, style)
 			rh.post(cmdRadio{seed: seed, songs: songs, err: err, forYou: true})
 		}()
 		return
@@ -794,7 +877,10 @@ func (rh *RoomHub) queueMsg(viewer *Client) []byte {
 	for i := range rh.room.Queue {
 		q[i] = toDTO(rh.code, &rh.room.Queue[i], viewer.guestID)
 	}
-	return encode(TypeQueueUpdated, QueueUpdatedPayload{Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit, AcceptVideos: !rh.room.RejectVideos})
+	return encode(TypeQueueUpdated, QueueUpdatedPayload{
+		Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit, AcceptVideos: !rh.room.RejectVideos,
+		AutoplayStyle: rh.room.Style(), HostAudioOnly: rh.room.HostAudioOnly,
+	})
 }
 
 // advance starts the next song and resets the timeline to 0 (playing).
@@ -909,8 +995,8 @@ func (rh *RoomHub) refreshLike() {
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		liked, err := acct.LikeStatus(ctx, vid)
-		res := cmdLike{videoID: vid, liked: liked, available: true}
+		rating, err := acct.Rating(ctx, vid)
+		res := cmdLike{videoID: vid, rating: rating, available: true}
 		if err != nil {
 			code := errorCode(err)
 			res.expired = code == "login_expired"
@@ -937,10 +1023,13 @@ func (rh *RoomHub) handleLike(res cmdLike) {
 			rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Expired: true}))
 			return
 		}
-		rh.sendTo(rh.host, errorMsg(CodeLikeFailed, "couldn't update the like on YouTube Music", res.reqID))
+		rh.sendTo(rh.host, errorMsg(CodeLikeFailed, "couldn't update the rating on YouTube Music", res.reqID))
 		return
 	}
-	rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Liked: res.liked, Available: res.available, Expired: res.expired}))
+	// YouTube Music's read API never reports dislikes (likeStatus stays INDIFFERENT), so the room's
+	// own dislike list fills that in.
+	disliked := res.rating == RatingDislike || (res.rating != RatingLike && slices.Contains(rh.room.Disliked, res.videoID))
+	rh.sendTo(rh.host, encode(TypeLikeStatus, LikeStatusPayload{VideoID: res.videoID, Liked: res.rating == RatingLike, Disliked: disliked, Available: res.available, Expired: res.expired}))
 }
 
 func (rh *RoomHub) broadcast(msg []byte) {
@@ -967,6 +1056,10 @@ func (rh *RoomHub) dropClient(c *Client, finalMsg []byte, closeCode int, closeTe
 		return
 	}
 	delete(rh.clients, c)
+	if rh.lastSeen == nil {
+		rh.lastSeen = map[string]time.Time{}
+	}
+	rh.lastSeen[c.publicID] = rh.h.opts.Now()
 	if finalMsg != nil {
 		c.trySend(finalMsg)
 	}

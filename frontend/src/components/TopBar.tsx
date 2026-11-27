@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
 import { useEffectsPrefs, INTENSITIES } from '../effects/prefs'
 import { EFFECT_SETS } from '../effects/registry'
+import { MAX_LEVEL } from '../effects/chaos/chaos'
+import { useChaosPrefs } from '../effects/chaos/prefs'
 import { registerClick } from '../effects/unlock'
 import { useEscape } from '../hooks/useEscape'
 import { t } from '../i18n/en'
@@ -112,6 +114,62 @@ export function EffectsMenu() {
           <button onClick={() => update({ enabled: false })} className="rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-muted hover:text-ink" data-testid="effects-off">
             {t.effects.turnOff}
           </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Chaos Mode settings (secret: shown once unlocked by toggling the lyrics 10 times in a row). */
+export function ChaosMenu() {
+  const { unlocked, enabled, level, update } = useChaosPrefs()
+  const [open, setOpen] = useState(false)
+  useEscape(() => setOpen(false))
+  if (!unlocked) return null
+  const levelName = t.chaos.levels[level] ?? t.chaos.levels[0]
+  return (
+    <div className="relative shrink-0">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className={`glass flex h-11 w-11 items-center justify-center rounded-2xl text-lg hover:bg-white/10 ${enabled ? '' : 'opacity-60'}`}
+        aria-label={t.chaos.title}
+        aria-expanded={open}
+        data-testid="chaos-menu"
+      >
+        <span aria-hidden>🎉</span>
+      </button>
+      {open && (
+        <div className="glass-strong absolute right-0 top-full z-50 mt-2 flex w-72 animate-pop-in flex-col gap-3 rounded-2xl p-4 shadow-2xl" data-testid="chaos-settings">
+          <p className="text-xs font-bold uppercase tracking-[0.25em] text-muted">{t.chaos.title}</p>
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-sm font-semibold">
+            {t.chaos.enabled}
+            <input type="checkbox" checked={enabled} onChange={(e) => update({ enabled: e.target.checked })} className="h-5 w-5 accent-accent" data-testid="chaos-enabled" />
+          </label>
+          <div className="flex flex-col gap-2 text-sm font-semibold">
+            <div className="flex items-center justify-between gap-2">
+              {t.chaos.intensity}
+              <span className="font-bold text-accent-2" data-testid="chaos-level-name">
+                {levelName}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={MAX_LEVEL}
+              step={1}
+              value={level}
+              onChange={(e) => update({ level: Number(e.target.value) })}
+              aria-label={t.chaos.intensity}
+              aria-valuetext={levelName}
+              className="range-lg w-full cursor-pointer"
+              style={{ '--fill': `${(level / MAX_LEVEL) * 100}%` } as React.CSSProperties}
+              data-testid="chaos-level"
+            />
+            <div className="flex justify-between text-[11px] font-medium text-muted">
+              <span>{t.chaos.levels[0]}</span>
+              <span>{t.chaos.levels[MAX_LEVEL]}</span>
+            </div>
+          </div>
         </div>
       )}
     </div>

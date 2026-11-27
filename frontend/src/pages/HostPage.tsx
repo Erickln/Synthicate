@@ -3,8 +3,9 @@ import { ControlsPanel } from '../components/ControlsPanel'
 import { ConfirmDialog, ConnectionPill, EndScreen, Toasts, WaitingScreen } from '../components/common'
 import { LyricsDock } from '../components/LyricsDock'
 import { LikeButton } from '../components/host/LikeButton'
-import { EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../components/TopBar'
+import { ChaosMenu, EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../components/TopBar'
 import { SplitPane } from '../components/ui/SplitPane'
+import { ChaosLayer } from '../effects/chaos/ChaosLayer'
 import { EffectsLayer } from '../effects/EffectsLayer'
 import { HostPlayer, type HostPlayerHandle } from '../components/host/HostPlayer'
 import { HOST_SEARCH_ID, HostSearchBox } from '../components/host/HostSearchBox'
@@ -81,7 +82,7 @@ export default function HostPage() {
 function HostRoom({ code, token, onRestart }: { code: string; token: string; onRestart: (label: string) => React.ReactNode }) {
   const send = useRoomConnection(code, { hostToken: token, nickname: 'Host' })
   const publicBase = usePublicUrl()
-  const { status, queue, nowPlaying, history, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, roster, publicId, end } = useRoomStore()
+  const { status, queue, nowPlaying, history, autoplayStyle, hostAudioOnly, like, paused, positionMs, receivedAt, locked, songLimit, acceptVideos, roster, publicId, end } = useRoomStore()
   const [volume, setVolume] = useLocalVolume()
   const [crossfade, setCrossfade] = useCrossfade()
   const [showQr, setShowQrState] = useState(getShowQr)
@@ -181,6 +182,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
           <div className="flex-1" />
           {controlsVisible && (
             <>
+              <ChaosMenu />
               <EffectsMenu />
               <GitHubButton />
             </>
@@ -244,6 +246,11 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
                 onImport: (url) => !!send('host_import_playlist', { url }),
                 onEnd: () => confirm({ kind: 'end' }),
                 searchBox: <HostSearchBox send={send} queue={queue} nowPlaying={nowPlaying} disabled={!online} />,
+                autoplayStyle,
+                onAutoplayStyle: (style) => send('host_set_autoplay_style', { style }),
+                account: like ? like.available : undefined,
+                hostAudio: hostAudioOnly,
+                onHostAudio: (on) => send('host_set_host_audio', { on }),
               }}
             />
           )}
@@ -282,6 +289,7 @@ function HostRoom({ code, token, onRestart }: { code: string; token: string; onR
         }
       />
       <EffectsLayer />
+      <ChaosLayer />
 
 
       {dialog?.kind === 'end' && (

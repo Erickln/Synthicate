@@ -71,6 +71,12 @@ type Room struct {
 	HostPublicID      string         `bson:"hostPublicId"` // the host's public ID (moderators can't ban it)
 	RejectVideos      bool           `bson:"rejectVideos"` // host turned "Accept Music Videos" off
 	AutoplayHold      bool           `bson:"autoplayHold"` // queue was cleared: no autoplay until the next song or request
+	// AutoplayStyle steers autoplay (AutoplayStyles); "" = familiar.
+	AutoplayStyle string `bson:"autoplayStyle,omitempty"`
+	// HostAudioOnly: music plays only on the host's device; guests get a jukebox remote.
+	HostAudioOnly bool `bson:"hostAudioOnly"`
+	// Disliked: songs the host disliked; autoplay never picks them again (DislikedMax).
+	Disliked []string `bson:"disliked"`
 	// Playback timeline of NowPlaying, reported by the host: the position at PositionAt.
 	PositionMs int64     `bson:"positionMs"`
 	PositionAt time.Time `bson:"positionAt"`
@@ -91,6 +97,7 @@ func (r *Room) Clone() *Room {
 		c.NowPlaying = &np
 	}
 	c.RecentlyPlayed = append([]string{}, r.RecentlyPlayed...)
+	c.Disliked = append([]string{}, r.Disliked...)
 	c.History = make([]Played, len(r.History))
 	for i, p := range r.History {
 		if p.AddedBy != nil {

@@ -41,14 +41,16 @@ type Importer interface {
 type ForYou interface {
 	// exclude: songs already queued / just played (only fresh picks come back);
 	// allowVideos=false: songs only (the host turned music videos off).
-	ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool) ([]room.Song, error)
+	// style: the room's autoplay style (room.AutoplayStyles).
+	ForYou(ctx context.Context, limit int, exclude []string, allowVideos bool, style string) ([]room.Song, error)
 }
 
 // Account reads and sets "like" on the host's connected YouTube Music account (search.Client).
 // Errors with code "not_connected" when no account is connected.
 type Account interface {
-	LikeStatus(ctx context.Context, videoID string) (liked bool, err error)
-	Rate(ctx context.Context, videoID string, like bool) error
+	// Rating / Rate use "like", "dislike" or "none" (search.Rating*).
+	Rating(ctx context.Context, videoID string) (string, error)
+	Rate(ctx context.Context, videoID, rating string) error
 }
 
 // HistoryRecorder adds songs to the connected YouTube Music account's watch history.

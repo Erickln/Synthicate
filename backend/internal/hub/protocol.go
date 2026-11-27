@@ -37,17 +37,27 @@ const (
 	TypeHostLike       = "host_like_song" // like/unlike on the host's connected YouTube Music account
 	TypeHostPlayNow    = "host_play_now"  // start a queued song right away
 	TypeHostPlaySong   = "host_play_song" // start a song from the Played list right away
+	TypeHostRate       = "host_rate_song" // like / dislike / clear on the connected account (host_like_song: old form)
+	TypeHostStyle      = "host_set_autoplay_style"
+	TypeHostAudio      = "host_set_host_audio" // Host Audio Mode: music only on the host's device
+)
+
+// Song ratings in host_rate_song and like_status.
+const (
+	RatingLike    = "like"
+	RatingDislike = "dislike"
+	RatingNone    = "none"
 )
 
 // Who may send each privileged message. Moderators get everything except these host-only ones.
 var hostOnlyTypes = map[string]bool{
 	TypeHostCloseRoom: true, TypeHostSetMod: true, TypeHostClearQueue: true, TypeHostVideos: true, TypeHostImport: true,
-	TypeHostPlayNow: true, TypeHostPlaySong: true,
+	TypeHostPlayNow: true, TypeHostPlaySong: true, TypeHostStyle: true, TypeHostAudio: true,
 }
 
 // Sent by the host's player itself (it is the party's master timeline): only the /host
 // connection, never a co-host.
-var playerTypes = map[string]bool{TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true, TypeHostLike: true}
+var playerTypes = map[string]bool{TypeHostPopNext: true, TypeSongError: true, TypeHostPlayback: true, TypeHostLike: true, TypeHostRate: true}
 
 var moderatorTypes = map[string]bool{
 	TypeHostSkip: true, TypeHostPause: true, TypeHostResume: true, TypeHostRestart: true, TypeHostRemoveSong: true,
@@ -67,6 +77,7 @@ const (
 	TypeImportDone   = "import_done"
 	TypeLikeStatus   = "like_status"     // to the /host tab: like state of the current song on its account
 	TypeHistory      = "history_updated" // the "Played" list (on join and when a song ends)
+	TypePersonJoined = "person_joined"   // to the host's /host tab only: someone new entered the party
 )
 
 // Roles.
@@ -206,10 +217,30 @@ type LikePayload struct {
 	Like    bool   `json:"like"`
 }
 
+type RatePayload struct {
+	VideoID string `json:"videoId"`
+	Rating  string `json:"rating"` // like | dislike | none
+}
+
+type StylePayload struct {
+	Style string `json:"style"`
+}
+
+type HostAudioPayload struct {
+	On bool `json:"on"`
+}
+
+// PersonJoinedPayload: someone entered the party (sent to the host tab only, never to guests).
+type PersonJoinedPayload struct {
+	Nickname string `json:"nickname,omitempty"`
+	Role     string `json:"role"`
+}
+
 // LikeStatusPayload: Available is false when no YouTube Music account is connected (hide the button).
 type LikeStatusPayload struct {
 	VideoID   string `json:"videoId"`
 	Liked     bool   `json:"liked"`
+	Disliked  bool   `json:"disliked"`
 	Available bool   `json:"available"`
 	// Expired: an account is connected but YouTube rejected its login (reconnect it).
 	Expired bool `json:"expired,omitempty"`
@@ -261,6 +292,9 @@ type QueueUpdatedPayload struct {
 	Locked       bool           `json:"locked"`
 	SongLimit    int            `json:"songLimit"` // max waiting songs per guest; 0 = unlimited
 	AcceptVideos bool           `json:"acceptVideos"`
+	// AutoplayStyle: room.AutoplayStyles. HostAudioOnly: music plays only on the host's device.
+	AutoplayStyle string `json:"autoplayStyle"`
+	HostAudioOnly bool   `json:"hostAudioOnly"`
 }
 
 type NowPlayingPayload struct {

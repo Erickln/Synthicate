@@ -78,6 +78,7 @@ HOME_RESULT = [
     {"title": "Quick picks", "contents": [{"title": "Some song", "videoId": "qqqqqqqqqqq"}]},
     {"title": "Mixed for you", "contents": [
         {"title": "My Mix 1", "playlistId": "RDTMAKmix1aaaaaa"},
+        {"title": "Discover Mix", "playlistId": "RDTMAKdiscoverxx"},
         {"title": "My Supermix", "playlistId": "RDTMAKsupermixxx"},
         {"title": "no id"},
     ]},
@@ -92,7 +93,7 @@ HISTORY_RESULT = [
     {"videoId": "hvhvhvhvhvh", "videoType": "MUSIC_VIDEO_TYPE_OMV", "title": "HV", "artists": [{"name": "A"}], "duration": "3:10", "thumbnails": []},
 ]
 LIKED_RESULT = {"tracks": [
-    {"videoId": "l1l1l1l1l1l", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "L1", "artists": [{"name": "B"}], "duration": "3:30", "thumbnails": []},
+    {"videoId": "l1l1l1l1l1l", "videoType": "MUSIC_VIDEO_TYPE_ATV", "title": "L1", "artists": [{"name": "B", "id": "UCartistB"}], "duration": "3:30", "thumbnails": []},
 ]}
 
 
@@ -136,7 +137,8 @@ class FakeYTMusic:
         if limit == 1 and videoId and not radio:
             self.calls.append(("like_status", videoId))
             self._maybe_fail()
-            return {"tracks": [{"videoId": videoId, "likeStatus": "LIKE" if videoId == SEED else "INDIFFERENT"}],
+            status = "LIKE" if videoId == SEED else "DISLIKE" if videoId == "dddddddddd1" else "INDIFFERENT"
+            return {"tracks": [{"videoId": videoId, "likeStatus": status}],
                     "lyrics": LYRICS_BROWSE.get(videoId)}
         if playlistId:
             self.calls.append(("watch_playlist", playlistId, limit))
@@ -176,6 +178,27 @@ class FakeYTMusic:
         self._maybe_fail()
         return {"accountName": "x"}
 
+    def get_artist(self, channelId):
+        self.calls.append(("artist", channelId))
+        self._maybe_fail()
+        return {"name": "Artist B", "songs": {"results": [{"videoId": "topsong0001"}]},
+                "albums": {"results": [{"browseId": "MPREalbum1"}]}}
+
+    def get_album(self, browseId):
+        self.calls.append(("album", browseId))
+        self._maybe_fail()
+        mk = lambda vid, title: {"videoId": vid, "title": title, "artists": [{"name": "B", "id": "UCartistB"}], "duration": "3:00", "isAvailable": True}
+        return {"title": "Album", "thumbnails": [{"url": "https://lh3.googleusercontent.com/alb=w60-h60", "width": 60}],
+                "tracks": [mk("topsong0001", "Hit"), mk("deepcut0001", "B-side"), mk("l1l1l1l1l1l", "Liked one")]}
+
+    def get_mood_categories(self):
+        self.calls.append(("moods",))
+        return {"Moods & moments": [{"title": "Party", "params": "partyparams"}, {"title": "Chill", "params": "chillparams"}, {"title": "Sad", "params": "sad"}]}
+
+    def get_mood_playlists(self, params):
+        self.calls.append(("mood", params))
+        return [{"playlistId": f"PL{params}", "title": params}]
+
     def get_home(self, limit=3):
         self.calls.append(("home", limit))
         self._maybe_fail()
@@ -206,7 +229,8 @@ def make_client():
         main_mod._lyrics_inflight.clear()
         app.dependency_overrides[get_settings] = lambda: Settings(search_timeout_seconds=timeout)
         main_mod._home_cache.update(at=0.0, mixes=[], seeds=[])
-        main_mod._pool_cache.update(at=0.0, pool=[])
+        main_mod._pool_cache.update(at=0.0, pool=[], liked=[], history=[])
+        main_mod._style_cache.clear()
         main_mod._account_cache.update(at=0.0, valid=None)
         main_mod._lyrics_cache.clear()
         return TestClient(app, raise_server_exceptions=False, base_url="http://127.0.0.1")
@@ -499,13 +523,16 @@ def test_like_status_and_rate_need_an_account(make_client):
 def test_like_status_and_rate(make_client):
     account = FakeYTMusic()
     c = make_client(FakeYTMusic(), account=account)
-    assert c.get("/likestatus", params={"videoId": SEED}).json() == {"liked": True}
-    assert c.get("/likestatus", params={"videoId": "r1r1r1r1r1r"}).json() == {"liked": False}
+    assert c.get("/likestatus", params={"videoId": SEED}).json() == {"liked": True, "disliked": False}
+    assert c.get("/likestatus", params={"videoId": "dddddddddd1"}).json() == {"liked": False, "disliked": True}
+    assert c.get("/likestatus", params={"videoId": "r1r1r1r1r1r"}).json() == {"liked": False, "disliked": False}
     resp = c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "LIKE"})
-    assert resp.status_code == 200 and resp.json() == {"liked": True}
+    assert resp.status_code == 200 and resp.json() == {"liked": True, "disliked": False}
     assert ("rate", "r1r1r1r1r1r", "LIKE") in account.calls
-    assert c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "INDIFFERENT"}).json() == {"liked": False}
-    assert_error(c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "DISLIKE"}), 400, "invalid_rating")
+    assert c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "DISLIKE"}).json() == {"liked": False, "disliked": True}
+    assert ("rate", "r1r1r1r1r1r", "DISLIKE") in account.calls
+    assert c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "INDIFFERENT"}).json() == {"liked": False, "disliked": False}
+    assert_error(c.post("/rate", json={"videoId": "r1r1r1r1r1r", "rating": "MEH"}), 400, "invalid_rating")
     assert_error(c.get("/likestatus", params={"videoId": "bad"}), 400, "invalid_video_id")
 
 
@@ -714,3 +741,58 @@ def test_history_errors(make_client):
     refused = FakeYTMusic()
     refused.history_status = 403
     assert_error(make_client(FakeYTMusic(), account=refused).post("/history", json={"videoId": "aaaaaaaaaaa"}), 502, "upstream_error")
+
+
+# --- Phase 19: autoplay styles and variety ------------------------------------------------------
+
+def _song(vid, artist):
+    return main_mod.Song(video_id=vid, title=vid, artist=artist, thumbnail="", duration_seconds=180, kind="song")
+
+
+def test_spread_artists_caps_and_never_repeats_back_to_back():
+    songs = [_song(f"a{i:010d}", "Ann") for i in range(5)] + [_song(f"b{i:010d}", "Bob, Feat") for i in range(3)] + [_song("c0000000000", "Cy")]
+    out = main_mod.spread_artists(songs, 6)
+    artists = [s.artist.split(",")[0] for s in out]
+    assert len(out) == 6
+    assert artists.count("Ann") <= 3  # 2 by rule, +1 only when filling up
+    assert all(artists[i] != artists[i + 1] for i in range(4))  # the spread part never repeats back to back
+    assert main_mod.spread_artists(songs[:2], 5) == songs[:2]  # a small pool still plays
+
+
+def test_blend_lets_small_sources_take_turns():
+    big = [{"videoId": f"L{i}"} for i in range(100)]
+    small = [{"videoId": f"H{i}"} for i in range(5)]
+    first = main_mod.blend(big, small)[:10]
+    assert sum(1 for t in first if t["videoId"].startswith("H")) == 5
+
+
+def test_foryou_styles_need_the_right_client(make_client):
+    c = make_client(FakeYTMusic())  # no account
+    for style in ("familiar", "discover", "deepcuts"):
+        assert_error(c.get("/foryou", params={"style": style}), 409, "not_connected")
+    assert_error(c.get("/foryou", params={"style": "polka"}), 400, "invalid_style")
+    party = c.get("/foryou", params={"style": "party", "limit": 10})
+    assert party.status_code == 200 and {s["videoId"] for s in party.json()} <= {"p1p1p1p1p1p", "p2p2p2p2p2p"}
+
+
+def test_foryou_party_uses_party_moods(make_client):
+    anon = FakeYTMusic()
+    make_client(anon).get("/foryou", params={"style": "chill"})
+    assert ("mood", "chillparams") in anon.calls and ("mood", "partyparams") not in anon.calls
+
+
+def test_foryou_discover_is_new_to_the_account(make_client):
+    account = FakeYTMusic()
+    c = make_client(FakeYTMusic(), account=account)
+    got = {s["videoId"] for s in c.get("/foryou", params={"style": "discover", "limit": 20}).json()}
+    known = {"l1l1l1l1l1l", "h1h1h1h1h1h", "hvhvhvhvhvh"}
+    assert got and not got & known
+    assert any(x[:2] == ("watch_playlist", "RDTMAKdiscoverxx") for x in account.calls)
+
+
+def test_foryou_deep_cuts_skip_hits_and_likes(make_client):
+    account = FakeYTMusic()
+    c = make_client(FakeYTMusic(), account=account)
+    got = c.get("/foryou", params={"style": "deepcuts", "limit": 20}).json()
+    assert [s["videoId"] for s in got] == ["deepcut0001"]
+    assert got[0]["thumbnail"].startswith("https://lh3.googleusercontent.com/alb=w544")  # the album's art

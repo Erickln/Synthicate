@@ -16,14 +16,32 @@ export function ConnectionPill({ status }: { status: ConnStatus }) {
   )
 }
 
+const TOAST_MS = 4500
+
 export function Toasts() {
   const toasts = useRoomStore((s) => s.toasts)
   const dismiss = useRoomStore((s) => s.dismissToast)
+  // One timer per toast, started when it first shows (a new toast no longer restarts the others').
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>())
   useEffect(() => {
-    if (!toasts.length) return
-    const timers = toasts.map((x) => setTimeout(() => dismiss(x.id), 4500))
-    return () => timers.forEach(clearTimeout)
+    const live = new Set(toasts.map((x) => x.id))
+    for (const [id, timer] of timers.current) {
+      if (!live.has(id)) {
+        clearTimeout(timer)
+        timers.current.delete(id)
+      }
+    }
+    for (const x of toasts) {
+      if (!timers.current.has(x.id)) timers.current.set(x.id, setTimeout(() => dismiss(x.id), TOAST_MS))
+    }
   }, [toasts, dismiss])
+  useEffect(() => {
+    const map = timers.current
+    return () => {
+      map.forEach(clearTimeout)
+      map.clear()
+    }
+  }, [])
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2 px-4" aria-live="polite">
       {toasts.map((x) => (

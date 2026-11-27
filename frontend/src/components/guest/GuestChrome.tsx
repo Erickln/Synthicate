@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { t } from '../../i18n/en'
 import type { ConnStatus } from '../../lib/socket'
 import { ConnectionPill } from '../common'
-import { EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../TopBar'
+import { ChaosMenu, EffectsMenu, GitHubButton, LogoButton, PartyLinkChip } from '../TopBar'
 import { AlertIcon, LockIcon, PencilIcon } from '../icons'
 
 export function NicknamePrompt({
@@ -70,6 +70,7 @@ export function GuestHeader({
           <PartyLinkChip url={`${window.location.origin}/`} />
         </div>
         <div className="flex-1" />
+        <ChaosMenu />
         <EffectsMenu />
         <GitHubButton />
         <button

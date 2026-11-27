@@ -86,12 +86,13 @@ export function EffectsLayer() {
         const rect = before.get(ev.id)
         if (!onScreen(rect)) continue
         // A song leaving the queue because it started playing isn't a removal: now_playing may
-        // arrive just after queue_updated, so decide a moment later.
-        setTimeout(() => {
+        // arrive just after queue_updated, so decide a moment later. Through the engine's tracked
+        // timers, so turning the effects off (or leaving the page) cancels it.
+        api.later(350, () => {
           if (useRoomStore.getState().nowPlaying?.id === ev.id) return
           fx.remove(api, rect, ev.ghost)
           bump()
-        }, 350)
+        })
         continue
       }
       const rect = now.get(ev.id)

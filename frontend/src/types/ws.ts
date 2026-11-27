@@ -70,7 +70,18 @@ export interface ClientPayloads {
   host_like_song: { videoId: string; like: boolean }
   host_play_now: { itemId: string }
   host_play_song: { videoId: string }
+  host_rate_song: { videoId: string; rating: Rating }
+  host_set_autoplay_style: { style: AutoplayStyle }
+  host_set_host_audio: { on: boolean }
 }
+
+/** The host's rating of a song on their YouTube Music account. */
+export type Rating = 'like' | 'dislike' | 'none'
+
+/** How autoplay picks songs (host setting). Familiar, Discover and Deep Cuts need the host's account. */
+export const AUTOPLAY_STYLES = ['familiar', 'discover', 'deepcuts', 'party', 'chill'] as const
+export type AutoplayStyle = (typeof AUTOPLAY_STYLES)[number]
+export const styleNeedsAccount = (s: AutoplayStyle): boolean => s !== 'party' && s !== 'chill'
 
 /** Host "songs per person" choices; 0 = unlimited (the default). */
 export const SONG_LIMITS = [0, 1, 2, 3, 5, 10] as const
@@ -90,12 +101,14 @@ export type RoomClosedReason = 'closed_by_host' | 'expired'
 
 export interface ServerPayloads {
   joined: { role: Role; publicId: string; code: string }
-  queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number; acceptVideos: boolean }
+  queue_updated: { queue: QueueItem[]; locked: boolean; songLimit: number; acceptVideos: boolean; autoplayStyle?: AutoplayStyle; hostAudioOnly?: boolean }
   roster_updated: { users: RosterUser[] }
   role_updated: { role: Role }
   import_done: { title: string; added: number; skipped: number }
   /** To the /host tab only: available=false means no YouTube Music account is connected. */
-  like_status: { videoId: string; liked: boolean; available: boolean; expired?: boolean }
+  like_status: { videoId: string; liked: boolean; disliked?: boolean; available: boolean; expired?: boolean }
+  /** To the host's /host tab only: someone new entered the party. */
+  person_joined: { nickname?: string; role: Role }
   /** positionMs = playback position at serverTime (unix ms). */
   now_playing: { item: QueueItem | null; paused: boolean; positionMs: number; serverTime: number }
   /** The Played list, oldest first (on join and when a song ends). */

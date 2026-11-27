@@ -48,6 +48,7 @@ func (r *Repository) Create(ctx context.Context) (*Room, string, error) {
 			Queue:          []QueueItem{},
 			RecentlyPlayed: []string{},
 			History:        []Played{},
+			Disliked:       []string{},
 			PlayedCounts:   map[string]int{},
 			BannedGuests:   []string{},
 			CreatedAt:      now,

@@ -24,7 +24,9 @@ const (
 var AllowedSongLimits = []int{0, 1, 2, 3, 5, 10}
 
 const (
-	RecentlyPlayedMax = 50
+	RecentlyPlayedMax = 150 // a long memory keeps autoplay from repeating itself
+	// DislikedMax caps the host's dislike list.
+	DislikedMax = 500
 	// HistoryMax: how many played songs the "Played" list keeps.
 	HistoryMax     = 50
 	MaxSongSeconds = 600
@@ -495,16 +497,88 @@ func (r *Room) RadioSeeds(max int) []string {
 	return out
 }
 
-// AutoplayExclude is every song autoplay must not suggest now: queued, playing, or recently played.
+// AutoplayExclude is every song autoplay must not suggest now: queued, playing, recently played,
+// or disliked by the host.
 func (r *Room) AutoplayExclude() []string {
-	out := make([]string, 0, len(r.Queue)+len(r.RecentlyPlayed)+1)
+	out := make([]string, 0, len(r.Queue)+len(r.RecentlyPlayed)+len(r.Disliked)+1)
 	for _, it := range r.Queue {
 		out = append(out, it.Song.VideoID)
 	}
 	if r.NowPlaying != nil {
 		out = append(out, r.NowPlaying.Song.VideoID)
 	}
-	return append(out, r.RecentlyPlayed...)
+	out = append(out, r.RecentlyPlayed...)
+	return append(out, r.Disliked...)
+}
+
+// Autoplay styles (the host's "Autoplay" setting).
+const (
+	StyleFamiliar = "familiar"
+	StyleDiscover = "discover"
+	StyleDeepCuts = "deepcuts"
+	StyleParty    = "party"
+	StyleChill    = "chill"
+)
+
+// AutoplayStyles in menu order.
+var AutoplayStyles = []string{StyleFamiliar, StyleDiscover, StyleDeepCuts, StyleParty, StyleChill}
+
+// StyleNeedsAccount: styles built from the owner's YouTube Music account (likes, history, mixes).
+// Party and Chill come from YouTube Music's public mood playlists and work without one.
+func StyleNeedsAccount(style string) bool { return style != StyleParty && style != StyleChill }
+
+// Style is the room's autoplay style ("" stored = familiar).
+func (r *Room) Style() string {
+	if r.AutoplayStyle == "" {
+		return StyleFamiliar
+	}
+	return r.AutoplayStyle
+}
+
+// SetAutoplayStyle changes how autoplay picks songs. Queued autoplay songs nobody voted for and
+// the host didn't pin are dropped, so the new style is heard right away. It returns how many were dropped.
+func (r *Room) SetAutoplayStyle(style string) (int, error) {
+	if !slices.Contains(AutoplayStyles, style) {
+		return 0, ruleErr(CodeInvalidLimit, "unknown autoplay style")
+	}
+	if style == r.Style() {
+		return 0, nil
+	}
+	r.AutoplayStyle = style
+	return r.dropUnvotedAutoplay(func(QueueItem) bool { return true }), nil
+}
+
+func (r *Room) dropUnvotedAutoplay(match func(QueueItem) bool) int {
+	kept := r.Queue[:0]
+	dropped := 0
+	for _, it := range r.Queue {
+		if it.IsAutoplay && !it.Pinned && len(it.Voters) == 0 && match(it) {
+			dropped++
+			continue
+		}
+		kept = append(kept, it)
+	}
+	r.Queue = kept
+	return dropped
+}
+
+// Dislike records the host's dislike: autoplay never picks the song again, and queued autoplay
+// copies nobody voted for leave the queue. (Skipping it, if it's playing, is the caller's job.)
+func (r *Room) Dislike(videoID string) {
+	if !slices.Contains(r.Disliked, videoID) {
+		r.Disliked = append(r.Disliked, videoID)
+		if over := len(r.Disliked) - DislikedMax; over > 0 {
+			r.Disliked = slices.Clone(r.Disliked[over:])
+		}
+	}
+	r.dropUnvotedAutoplay(func(it QueueItem) bool { return it.Song.VideoID == videoID })
+}
+
+// Undislike takes a song off the dislike list (the host cleared the dislike).
+func (r *Room) Undislike(videoID string) {
+	if i := slices.Index(r.Disliked, videoID); i >= 0 {
+		r.Disliked = slices.Delete(r.Disliked, i, i+1)
+	}
 }
 
 // AddAutoplay queues up to max radio songs as autoplay items (0 votes, no adder), skipping
@@ -517,7 +591,7 @@ func (r *Room) AddAutoplay(songs []Song, now time.Time, newID func() string, max
 		}
 		if ValidateSong(s) != nil || r.checkKind(s) != nil || r.indexByVideo(s.VideoID) >= 0 ||
 			(r.NowPlaying != nil && r.NowPlaying.Song.VideoID == s.VideoID) ||
-			slices.Contains(r.RecentlyPlayed, s.VideoID) {
+			slices.Contains(r.RecentlyPlayed, s.VideoID) || slices.Contains(r.Disliked, s.VideoID) {
 			continue
 		}
 		r.Queue = append(r.Queue, QueueItem{

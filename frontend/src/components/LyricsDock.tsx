@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { useChaosPrefs } from '../effects/chaos/prefs'
+import { registerClick } from '../effects/unlock'
 import { t } from '../i18n/en'
 import { ApiError, getLyrics, type Lyrics } from '../lib/api'
 import { currentLineIndex, timelinePosition } from '../lib/lyrics'
+import { LruCache } from '../lib/lru'
 import { readKey, writeKey } from '../lib/storage'
 import { useRoomStore } from '../stores/roomStore'
 import type { Song } from '../types/ws'
@@ -10,11 +13,14 @@ import { Tip } from './ui/Tip'
 type Mode = 'full' | 'line'
 type State = { status: 'idle' | 'loading' | 'none' | 'error' } | { status: 'ready'; data: Lyrics }
 
+const CHAOS_TOGGLES = 10
+const CHAOS_WINDOW_MS = 8000
 const SIZE_MIN = 15
 const SIZE_MAX = 80
 const SIZE_DEFAULT = 40
 const clampSize = (v: number) => Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, v)))
-const cache = new Map<string, Lyrics | null>()
+// Bounded: a long party plays hundreds of songs (the page used to keep every song's lyrics).
+const cache = new LruCache<string, Lyrics | null>(30)
 
 /** Lyrics of the song now playing (cached per song). */
 function useLyrics(song: Song | null, enabled: boolean): State {
@@ -77,11 +83,21 @@ export function LyricsDock({ showToggle = true }: { showToggle?: boolean }) {
   const panelRef = useRef<HTMLElement>(null)
   const dragging = useRef(false)
 
-  const toggle = () =>
+  // Secret: toggling the lyrics 10 times in a row (within 8 s) switches Chaos Mode on or off.
+  const toggles = useRef<number[]>([])
+  const toggle = () => {
+    const res = registerClick(toggles.current, Date.now(), CHAOS_TOGGLES, CHAOS_WINDOW_MS)
+    toggles.current = res.times
+    if (res.triggered) {
+      const { enabled, update } = useChaosPrefs.getState()
+      update({ unlocked: true, enabled: !enabled })
+      useRoomStore.getState().pushToast(enabled ? t.chaos.off : t.chaos.on, 'info')
+    }
     setOpen((o) => {
       writeKey('syn.lyrics.open', o ? '0' : '1')
       return !o
     })
+  }
   const pickMode = (m: Mode) => {
     setMode(m)
     writeKey('syn.lyrics.mode', m)
