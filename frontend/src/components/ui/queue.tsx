@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode, Ref } from 'react'
 import { t } from '../../i18n/en'
 import { displayName } from '../../lib/format'
 import type { QueueItem } from '../../types/ws'
-import { ListIcon, PinIcon, RadioIcon, StarIcon, VoteIcon } from '../icons'
+import { CloseIcon, ListIcon, PinIcon, RadioIcon, StarIcon, ThumbDownIcon, VoteIcon } from '../icons'
 import { KindBadge } from '../media'
 import { ArtistLink, SongLink } from './SongLink'
 import { Art } from './Art'
@@ -88,6 +88,49 @@ export function VoteButton({ item, onVote, pending = false }: { item: QueueItem;
       <VoteIcon className="h-6 w-6" />
       {item.votes}
     </button>
+  )
+}
+
+const chip = 'inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-60'
+
+/** Vote to remove a song (Phase 20). Without `onToggle` it's a read-only "Remove n/needed" tag, shown once someone voted. */
+export function VoteOffButton({ item, onToggle, pending = false }: { item: QueueItem; onToggle?: () => void; pending?: boolean }) {
+  const count = t.guest.voteOffCount(item.removeVotes, item.removeNeeded)
+  if (!onToggle)
+    return item.removeVotes > 0 ? (
+      <span className={`${chip} bg-danger/15 text-danger`} data-testid="vote-off-count">
+        <ThumbDownIcon className="h-3.5 w-3.5" />
+        {count}
+      </span>
+    ) : null
+  return (
+    <Tip attach text={t.guest.voteOffTip(item.removeNeeded)}>
+      <button
+        onClick={onToggle}
+        disabled={pending}
+        aria-pressed={item.removeVotedByMe}
+        aria-label={t.guest.voteOffLabel(item.removeVotes, item.removeNeeded, item.removeVotedByMe)}
+        data-testid="vote-off"
+        data-remove-votes={item.removeVotes}
+        data-remove-needed={item.removeNeeded}
+        className={`${chip} ${item.removeVotedByMe ? 'bg-danger text-white' : 'bg-white/10 text-muted hover:bg-white/15 hover:text-ink'}`}
+      >
+        <ThumbDownIcon className="h-3.5 w-3.5" filled={item.removeVotedByMe} />
+        {item.removeVotes > 0 ? count : t.guest.voteOff}
+      </button>
+    </Tip>
+  )
+}
+
+/** The adder takes their own song back (while nobody else voted for it). */
+export function RemoveMineButton({ onRemove, pending = false }: { onRemove: () => void; pending?: boolean }) {
+  return (
+    <Tip attach text={t.guest.removeMineTip}>
+      <button onClick={onRemove} disabled={pending} className={`${chip} bg-white/10 text-muted hover:bg-white/15 hover:text-ink`} data-testid="remove-mine">
+        <CloseIcon className="h-3.5 w-3.5" />
+        {t.guest.removeMine}
+      </button>
+    </Tip>
   )
 }
 

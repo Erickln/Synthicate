@@ -1,6 +1,6 @@
 import { t } from '../../i18n/en'
 import type { QueueItem } from '../../types/ws'
-import { QueueRow, VoteButton } from '../ui/queue'
+import { QueueRow, RemoveMineButton, VoteButton, VoteOffButton } from '../ui/queue'
 
 export interface ModActions {
   moveTop: (item: QueueItem) => void
@@ -19,12 +19,16 @@ export function QueueList({
   synced,
   isPending,
   onToggleVote,
+  onRemoveMine,
+  onToggleVoteOff,
   mod,
 }: {
   queue: QueueItem[]
   synced: boolean
   isPending: (key: string) => boolean
   onToggleVote: (item: QueueItem) => void
+  onRemoveMine: (item: QueueItem) => void
+  onToggleVoteOff: (item: QueueItem) => void
   mod?: ModActions
 }) {
   const autoplay = queue.filter((i) => i.isAutoplay).length
@@ -44,7 +48,9 @@ export function QueueList({
             testid="guest-queue-item"
             vote={<VoteButton item={item} onVote={() => onToggleVote(item)} pending={isPending(item.id)} />}
             actions={
-              mod && (
+              mod ? (
+                <>
+                  <VoteOffButton item={item} />
                 <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="mod-row-actions">
                   {mod.playNow && (
                     <RowButton onClick={() => mod.playNow?.(item)} testid="mod-play-now">
@@ -63,6 +69,17 @@ export function QueueList({
                     </RowButton>
                   )}
                 </div>
+                </>
+              ) : (
+                (item.canRemove || item.canVoteOff) && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="guest-row-actions">
+                    {item.canRemove ? (
+                      <RemoveMineButton onRemove={() => onRemoveMine(item)} pending={isPending('rm:' + item.id)} />
+                    ) : (
+                      <VoteOffButton item={item} onToggle={() => onToggleVoteOff(item)} pending={isPending('off:' + item.id)} />
+                    )}
+                  </div>
+                )
               )
             }
           />

@@ -30,6 +30,14 @@ export interface QueueItem {
   byHost: boolean // "Host pick"
   pinned: boolean // "Pinned by host": holds its slot regardless of votes
   imported: boolean // from a playlist import ("Playlist"): starts at 0 votes
+  /** Vote-off (Phase 20): remove votes so far and how many it needs with the people present now. */
+  removeVotes: number
+  removeNeeded: number
+  removeVotedByMe: boolean
+  /** This viewer added it and nobody else voted for it: they may remove it. */
+  canRemove: boolean
+  /** This viewer may vote it off (not their own song, not a host pick, not pinned). */
+  canVoteOff: boolean
 }
 
 /** A song that already played in this party (the "Played" list). */
@@ -73,6 +81,8 @@ export interface ClientPayloads {
   host_rate_song: { videoId: string; rating: Rating }
   host_set_autoplay_style: { style: AutoplayStyle }
   host_set_host_audio: { on: boolean }
+  remove_own_song: { itemId: string }
+  toggle_remove_vote: { itemId: string }
 }
 
 /** The host's rating of a song on their YouTube Music account. */
@@ -146,6 +156,9 @@ export type ErrorCode =
   | 'item_not_found'
   | 'invalid_song'
   | 'song_unplayable'
+  | 'cannot_remove'
+  | 'voted_off'
+  | 'song_voted_off'
 
 // Close codes >= 4000 are terminal: never auto-reconnect.
 export const CloseCode = {

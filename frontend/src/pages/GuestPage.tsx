@@ -123,6 +123,8 @@ function GuestRoom({
   }
   const add = (song: Song) => track(song.videoId, send('add_song', { song }))
   const toggleVote = (item: QueueItem) => track(item.id, send('toggle_vote', { itemId: item.id }))
+  const removeMine = (item: QueueItem) => track('rm:' + item.id, send('remove_own_song', { itemId: item.id }))
+  const toggleVoteOff = (item: QueueItem) => track('off:' + item.id, send('toggle_remove_vote', { itemId: item.id }))
   const [dialog, setDialog] = useState<'clear' | 'end' | null>(null)
   const modActions = {
     moveTop: (item: QueueItem) => send('host_move_song', { itemId: item.id, toIndex: 0 }),
@@ -248,7 +250,7 @@ function GuestRoom({
             blocked={isMod ? null : addBlockReason(locked, mine, songLimit)}
             isPending={isPending}
           />
-          <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} mod={isMod ? modActions : undefined} />
+          <QueueList queue={queue} synced={synced} isPending={isPending} onToggleVote={toggleVote} onRemoveMine={removeMine} onToggleVoteOff={toggleVoteOff} mod={isMod ? modActions : undefined} />
           <PeoplePanel
             users={roster}
             myPublicId={publicId}

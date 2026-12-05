@@ -265,6 +265,40 @@ try {
   await clearSearch(bob)
   void r1
 
+  // 9b. Phase 20: remove your own song; vote a song off
+  const row = (page, title) => page.locator(`[data-testid=guest-queue-item][data-title="${title.replace(/"/g, '\\"')}"]`)
+  const own = await search(ann, 'arctic monkeys do i wanna know')
+  if (own.state === 'add') await firstAction(ann).click()
+  await clearSearch(ann)
+  check(await waitFor(async () => (await row(ann, own.title).locator('[data-testid=remove-mine]').count()) === 1, 8000), 'a guest sees Remove on their own fresh song', own.title ?? '')
+  check((await row(bob, own.title).locator('[data-testid=remove-mine]').count()) === 0 && (await row(bob, own.title).locator('[data-testid=vote-off]').count()) === 1, 'other guests get a remove vote instead')
+  await row(ann, own.title).locator('[data-testid=remove-mine]').click()
+  check(await waitFor(async () => (await row(bob, own.title).count()) === 0 && (await hostQueue(host)).every((i) => i.title !== own.title)), 'the adder removes their own song (gone everywhere)')
+  await search(ann, 'arctic monkeys do i wanna know')
+  if ((await firstAction(ann).getAttribute('data-state')) === 'add') await firstAction(ann).click()
+  await clearSearch(ann)
+  await waitFor(async () => (await row(bob, own.title).count()) === 1, 8000)
+  await voteButton(bob, own.title).click()
+  check(await waitFor(async () => (await row(ann, own.title).locator('[data-testid=remove-mine]').count()) === 0, 5000), "once someone else votes, the adder can't remove it")
+
+  // Carl's song: people = host, ann, bob, carl, dave -> 4 besides carl -> 3 remove votes needed.
+  const dave = cliGuest('dave', code)
+  await waitFor(async () => Number(await bob.getAttribute('[data-testid=people-list]', 'data-count')) >= 5, 8000)
+  await row(ann, carlSong).locator('[data-testid=vote-off]').click()
+  check(await waitFor(async () => (await row(bob, carlSong).locator('[data-testid=vote-off]').getAttribute('data-remove-votes')) === '1' && (await row(bob, carlSong).locator('[data-testid=vote-off]').getAttribute('data-remove-needed')) === '3', 5000), 'a remove vote shows "Remove 1/3" to everyone', await row(bob, carlSong).locator('[data-testid=vote-off]').textContent())
+  check(await waitFor(async () => (await host.locator(`[data-testid=queue-item][data-title="${carlSong}"] [data-testid=vote-off-count]`).count()) === 1, 5000), 'the host sees the remove votes on the row (read-only)')
+  await row(bob, carlSong).locator('[data-testid=vote-off]').click()
+  await waitFor(async () => (await row(ann, carlSong).locator('[data-testid=vote-off]').getAttribute('data-remove-votes')) === '2', 5000)
+  const carlId = await row(ann, carlSong).getAttribute('data-item-id')
+  dave.say(JSON.stringify({ type: 'toggle_remove_vote', payload: { itemId: carlId } }))
+  check(await waitFor(async () => (await row(ann, carlSong).count()) === 0 && (await hostQueue(host)).every((i) => i.title !== carlSong), 8000), 'the third remove vote takes the song off the queue everywhere')
+  check(await waitFor(async () => carl.has(/song_voted_off/), 5000), 'its adder is told it was voted off', carl.tail(2))
+  await search(bob, 'bruno mars treasure')
+  if ((await firstAction(bob).getAttribute('data-state')) === 'add') await firstAction(bob).click()
+  check(await waitFor(async () => (await bob.getByText(/voted that song off/i).count()) > 0, 5000) && (await row(bob, carlSong).count()) === 0, "a voted-off song can't be added again right away")
+  await clearSearch(bob)
+  dave.kill()
+
   // 10. Song limit (default none), lock, host pick, pin badges
   // Songs unlikely to be in the radio buffer or already played by earlier steps.
   for (const q of ['tame impala the less i know the better', 'mgmt electric feel', 'phoenix lisztomania']) {

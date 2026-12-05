@@ -2169,3 +2169,74 @@ func (c *wsc) drainNo(t *testing.T, msgType string) {
 		}
 	}
 }
+
+func TestRemoveOwnAndVoteOff(t *testing.T) {
+	e := newEnv(t)
+	h := e.host()
+	ann := e.join("ann", "")
+	others := []*wsc{e.join("bob", ""), e.join("cat", ""), e.join("dan", ""), e.join("eve", "")}
+
+	// Ann removes her own fresh song; once someone else votes for the next one, she can't.
+	ann.send(TypeAddSong, AddSongPayload{Song: song("a1")}, "")
+	q := ann.expectQueue("a1", hasTitles("Song a1"))
+	if !q.Queue[0].CanRemove || q.Queue[0].CanVoteOff {
+		t.Fatalf("adder flags = %+v", q.Queue[0])
+	}
+	ann.send(TypeRemoveOwn, ItemPayload{ItemID: q.Queue[0].ID}, "")
+	ann.expectQueue("a1 gone", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+
+	ann.send(TypeAddSong, AddSongPayload{Song: song("a2")}, "")
+	q = others[0].expectQueue("a2", hasTitles("Song a2"))
+	id := q.Queue[0].ID
+	if q.Queue[0].CanRemove || !q.Queue[0].CanVoteOff || q.Queue[0].RemoveNeeded != 4 {
+		t.Fatalf("other's flags = %+v (6 people, adder excluded: 4 needed)", q.Queue[0])
+	}
+	others[0].send(TypeToggleVote, ItemPayload{ItemID: id}, "")
+	ann.expectQueue("bob voted", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 && !q.Queue[0].CanRemove })
+	ann.send(TypeRemoveOwn, ItemPayload{ItemID: id}, "r1")
+	if ep := ann.expectError(room.CodeCannotRemove); ep.RequestID != "r1" {
+		t.Fatalf("requestId = %q", ep.RequestID)
+	}
+
+	// Four of the five others vote it off (bob's remove vote replaces his upvote).
+	for i, o := range others {
+		o.send(TypeToggleVoteOff, ItemPayload{ItemID: id}, "")
+		if i < 3 {
+			want := i + 1
+			h.expectQueue(fmt.Sprintf("%d remove votes", want), func(q QueueUpdatedPayload) bool {
+				return len(q.Queue) == 1 && q.Queue[0].RemoveVotes == want && q.Queue[0].RemoveNeeded == 4
+			})
+		}
+	}
+	h.expectQueue("voted off", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+	ann.expectError(CodeSongVotedOff)
+	others[0].expectNo(TypeError, 200*time.Millisecond)
+
+	// Blocked for guests for a while.
+	ann.send(TypeAddSong, AddSongPayload{Song: song("a2")}, "r2")
+	ann.expectError(room.CodeVotedOff)
+}
+
+func TestVoteOffAfterSomeoneLeaves(t *testing.T) {
+	old := VoteOffLeaveGrace
+	VoteOffLeaveGrace = 100 * time.Millisecond
+	t.Cleanup(func() { VoteOffLeaveGrace = old })
+
+	e := newEnv(t)
+	h := e.host()
+	ann := e.join("ann", "")
+	bob, cat, dan := e.join("bob", ""), e.join("cat", ""), e.join("dan", "")
+	eve := e.join("eve", "")
+	ann.send(TypeAddSong, AddSongPayload{Song: song("x")}, "")
+	q := h.expectQueue("x", hasTitles("Song x"))
+	id := q.Queue[0].ID
+	for _, o := range []*wsc{bob, cat, dan} { // 5 others: 4 needed
+		o.send(TypeToggleVoteOff, ItemPayload{ItemID: id}, "")
+	}
+	h.expectQueue("3 of 4", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 1 && q.Queue[0].RemoveVotes == 3 })
+
+	// Eve leaves: after the grace, 4 others -> 3 needed, so the song goes.
+	_ = eve.conn.Close()
+	h.expectQueue("voted off after a leave", func(q QueueUpdatedPayload) bool { return len(q.Queue) == 0 })
+	ann.expectError(CodeSongVotedOff)
+}

@@ -122,7 +122,7 @@ export function applyServerMessage(state: Pick<RoomData, 'snapshotHadSong'>, msg
       const text = code === 'import_failed' && msg.payload.message ? `${errorText(code)} ${msg.payload.message}` : errorText(code)
       return {
         patch: { lastError: { code, requestId } },
-        toast: terminal ? undefined : { text, kind: code === 'song_unplayable' ? 'info' : 'error' },
+        toast: terminal ? undefined : { text, kind: code === 'song_unplayable' || code === 'song_voted_off' ? 'info' : 'error' },
       }
     }
     default:

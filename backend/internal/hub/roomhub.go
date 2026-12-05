@@ -73,6 +73,8 @@ type RoomHub struct {
 
 	hostAnnounced bool // what guests were last told about the host
 	graceTimer    *time.Timer
+	voteOffTimer  *time.Timer // after a leave: recheck vote-offs once VoteOffLeaveGrace passed
+	voteOffC      <-chan time.Time
 	graceC        <-chan time.Time
 	idleTimer     *time.Timer
 	idleC         <-chan time.Time
@@ -142,6 +144,9 @@ func (rh *RoomHub) run() {
 				rh.hostAnnounced = false
 				rh.broadcast(encode(TypeHostStatus, HostStatusPayload{Connected: false}))
 			}
+		case <-rh.voteOffC:
+			rh.voteOffTimer, rh.voteOffC = nil, nil
+			rh.recheckVoteOffs()
 		case <-rh.idleC:
 			rh.idleC = nil
 			if len(rh.clients) == 0 {
@@ -171,6 +176,7 @@ func (rh *RoomHub) handle(cmd any) bool {
 	case cmdLeave:
 		if _, ok := rh.clients[c.c]; ok {
 			rh.dropClient(c.c, nil, websocket.CloseNormalClosure, "")
+			rh.scheduleVoteOffCheck()
 		}
 	case cmdNotify:
 		if _, ok := rh.clients[c.c]; ok {
@@ -255,6 +261,9 @@ func (rh *RoomHub) handleJoin(j cmdJoin) {
 		rh.sendTo(c, encode(TypeHostStatus, HostStatusPayload{Connected: rh.hostAnnounced}))
 	}
 	rh.broadcastRoster()
+	if r.HasRemoveVotes() {
+		rh.broadcastQueue() // one more person: every "n/needed" changes
+	}
 	rh.announceArrival(c, role)
 	rh.log.Info("client joined", "role", role, "publicId", c.publicID, "clients", len(rh.clients))
 }
@@ -419,6 +428,32 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		}
 		queueChanged = true
 
+	case TypeRemoveOwn:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		if err := r.RemoveOwn(c.guestID, p.ItemID); err != nil {
+			failErr(err)
+			return false
+		}
+		queueChanged = true
+
+	case TypeToggleVoteOff:
+		var p ItemPayload
+		if !decode(&p) {
+			return false
+		}
+		gone, err := r.ToggleRemoveVote(c.guestID, p.ItemID, rh.presentIDs(), now)
+		if err != nil {
+			failErr(err)
+			return false
+		}
+		if gone != nil {
+			rh.notifyVotedOff(*gone)
+		}
+		queueChanged = true
+
 	case TypeHostPopNext, TypeHostSkip:
 		var p CurrentItemPayload
 		if !decode(&p) {
@@ -536,6 +571,9 @@ func (rh *RoomHub) handleMessage(c *Client, env Envelope) bool {
 		}
 		rh.log.Info("guest banned", "publicId", p.PublicID, "by", rh.roleOf(c))
 		rh.broadcastRoster()
+		for _, it := range r.ApplyVoteOffs(rh.presentIDs(), now) {
+			rh.notifyVotedOff(it)
+		}
 		queueChanged = true
 
 	case TypeHostRestart:
@@ -777,7 +815,7 @@ func (rh *RoomHub) maybeRefill() {
 	accountOK := !room.StyleNeedsAccount(style) || now.UnixNano() >= rh.h.forYouOffUntil.Load()
 	if fy := rh.h.opts.ForYou; fy != nil && rh.forYouSkip != skipKey(seed) && accountOK {
 		rh.refilling = true
-		ctx, exclude := rh.ctx, r.AutoplayExclude()
+		ctx, exclude := rh.ctx, r.AutoplayExclude(rh.h.opts.Now())
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
@@ -873,9 +911,50 @@ func (rh *RoomHub) handleRadio(res cmdRadio) {
 // --- broadcasting ---
 
 func (rh *RoomHub) queueMsg(viewer *Client) []byte {
+	return rh.queueMsgFor(viewer, rh.presentIDs())
+}
+
+// VoteOffLeaveGrace: someone who left less than this long ago still counts as present for vote-offs,
+// so a refresh or a dropped phone connection doesn't lower the number of remove votes needed.
+var VoteOffLeaveGrace = 30 * time.Second
+
+// presentIDs: the people in the party (public IDs, tabs merged) for vote-offs: connected now, or
+// left less than VoteOffLeaveGrace ago and not banned.
+func (rh *RoomHub) presentIDs() []string {
+	seen := make(map[string]bool, len(rh.clients))
+	out := make([]string, 0, len(rh.clients))
+	for c := range rh.clients {
+		if !seen[c.publicID] {
+			seen[c.publicID] = true
+			out = append(out, c.publicID)
+		}
+	}
+	now := rh.h.opts.Now()
+	for id, at := range rh.lastSeen {
+		if !seen[id] && now.Sub(at) < VoteOffLeaveGrace && !slices.Contains(rh.room.BannedGuests, id) {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// scheduleVoteOffCheck rechecks vote-offs once a leave is past VoteOffLeaveGrace.
+func (rh *RoomHub) scheduleVoteOffCheck() {
+	if !rh.room.HasRemoveVotes() {
+		return
+	}
+	if rh.voteOffTimer != nil {
+		rh.voteOffTimer.Stop()
+	}
+	rh.voteOffTimer = time.NewTimer(VoteOffLeaveGrace + 500*time.Millisecond)
+	rh.voteOffC = rh.voteOffTimer.C
+}
+
+func (rh *RoomHub) queueMsgFor(viewer *Client, present []string) []byte {
 	q := make([]QueueItemDTO, len(rh.room.Queue))
 	for i := range rh.room.Queue {
-		q[i] = toDTO(rh.code, &rh.room.Queue[i], viewer.guestID)
+		q[i] = toDTO(rh.room, rh.code, &rh.room.Queue[i], viewer.guestID, present)
 	}
 	return encode(TypeQueueUpdated, QueueUpdatedPayload{
 		Queue: q, Locked: rh.room.Locked, SongLimit: rh.room.SongLimit, AcceptVideos: !rh.room.RejectVideos,
@@ -897,7 +976,7 @@ func (rh *RoomHub) nowPlayingMsg(viewer *Client) []byte {
 	now := rh.h.opts.Now()
 	p := NowPlayingPayload{Paused: rh.room.Paused, PositionMs: rh.room.Position(now), ServerTime: now.UnixMilli()}
 	if np := rh.room.NowPlaying; np != nil {
-		d := toDTO(rh.code, np, viewer.guestID)
+		d := toDTO(rh.room, rh.code, np, viewer.guestID, nil)
 		p.Item = &d
 	}
 	return encode(TypeNowPlaying, p)
@@ -905,8 +984,9 @@ func (rh *RoomHub) nowPlayingMsg(viewer *Client) []byte {
 
 // broadcastQueue sends each client its own view (votedByMe/addedByMe differ per viewer).
 func (rh *RoomHub) broadcastQueue() {
+	present := rh.presentIDs()
 	for c := range rh.clients {
-		rh.sendTo(c, rh.queueMsg(c))
+		rh.sendTo(c, rh.queueMsgFor(c, present))
 	}
 }
 
@@ -1071,6 +1151,39 @@ func (rh *RoomHub) dropClient(c *Client, finalMsg []byte, closeCode int, closeTe
 	rh.broadcastRoster()
 	if len(rh.clients) == 0 {
 		rh.startIdle()
+	}
+}
+
+// recheckVoteOffs runs after someone leaves (not after a host tab is replaced, which only briefly
+// lowers the head count, nor for a slow client, which reconnects): fewer people means fewer remove votes needed, so a
+// song may go now; otherwise songs with remove votes get their new "n/needed".
+func (rh *RoomHub) recheckVoteOffs() {
+	if len(rh.clients) == 0 || !rh.room.HasRemoveVotes() {
+		return
+	}
+	now := rh.h.opts.Now()
+	gone := rh.room.ApplyVoteOffs(rh.presentIDs(), now)
+	for _, it := range gone {
+		rh.notifyVotedOff(it)
+	}
+	if len(gone) > 0 {
+		rh.room.Touch(now, rh.h.opts.RoomTTL)
+		rh.persistNow()
+	}
+	rh.broadcastQueue()
+}
+
+// notifyVotedOff tells the adder's tabs (only them) that the party voted their song off.
+func (rh *RoomHub) notifyVotedOff(it room.QueueItem) {
+	rh.log.Info("song voted off", "videoId", it.Song.VideoID)
+	if it.AddedBy == nil {
+		return
+	}
+	msg := errorMsg(CodeSongVotedOff, fmt.Sprintf("The party voted your song %q off.", it.Song.Title), "")
+	for cl := range rh.clients {
+		if cl.guestID == it.AddedBy.GuestID {
+			rh.sendTo(cl, msg)
+		}
 	}
 }
 

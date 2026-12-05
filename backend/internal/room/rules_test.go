@@ -862,7 +862,7 @@ func TestRadioSeedsAndExclude(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("seeds = %v, want %v", got, want)
 	}
-	ex := r.AutoplayExclude()
+	ex := r.AutoplayExclude(t0)
 	for _, v := range append(want, song("req").VideoID) {
 		if !slices.Contains(ex, v) {
 			t.Fatalf("exclude %v misses %s", ex, v)
@@ -981,7 +981,7 @@ func TestAutoplayStyleAndDislike(t *testing.T) {
 	if slices.Contains(titles(r), "Song bad") || !slices.Contains(titles(r), "Song req") {
 		t.Fatalf("queue after dislikes = %v", titles(r))
 	}
-	if !slices.Contains(r.AutoplayExclude(), song("bad").VideoID) || r.AddAutoplay([]Song{song("bad")}, t0, ids, 5) != 0 {
+	if !slices.Contains(r.AutoplayExclude(t0), song("bad").VideoID) || r.AddAutoplay([]Song{song("bad")}, t0, ids, 5) != 0 {
 		t.Fatal("a disliked song must never come back through autoplay")
 	}
 	r.Undislike(song("bad").VideoID)

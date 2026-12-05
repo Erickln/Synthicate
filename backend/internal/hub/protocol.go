@@ -6,6 +6,7 @@ package hub
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Erickln/Synthicate/backend/internal/room"
@@ -40,6 +41,8 @@ const (
 	TypeHostRate       = "host_rate_song" // like / dislike / clear on the connected account (host_like_song: old form)
 	TypeHostStyle      = "host_set_autoplay_style"
 	TypeHostAudio      = "host_set_host_audio" // Host Audio Mode: music only on the host's device
+	TypeRemoveOwn      = "remove_own_song"     // a guest removes their own song nobody else voted for
+	TypeToggleVoteOff  = "toggle_remove_vote"  // vote (or take back the vote) to remove a song
 )
 
 // Song ratings in host_rate_song and like_status.
@@ -106,6 +109,7 @@ const (
 	CodeImportFailed     = "import_failed"
 	CodeLikeFailed       = "like_failed"
 	CodeSongUnplayable   = "song_unplayable"
+	CodeSongVotedOff     = "song_voted_off" // to the adder: the party voted their song off
 	CodeRateLimited      = "rate_limited"
 	CodeInternal         = "internal_error"
 )
@@ -285,6 +289,13 @@ type QueueItemDTO struct {
 	ByHost     bool      `json:"byHost"`   // "Host pick"
 	Pinned     bool      `json:"pinned"`   // "Pinned by host"
 	Imported   bool      `json:"imported"` // from a playlist import ("Playlist")
+	// Vote-off (Phase 20): remove votes so far, how many it needs with the people present now,
+	// whether this viewer voted, may remove it as its adder, or may vote it off.
+	RemoveVotes     int  `json:"removeVotes"`
+	RemoveNeeded    int  `json:"removeNeeded"`
+	RemoveVotedByMe bool `json:"removeVotedByMe"`
+	CanRemove       bool `json:"canRemove"`
+	CanVoteOff      bool `json:"canVoteOff"`
 }
 
 type QueueUpdatedPayload struct {
@@ -335,7 +346,8 @@ type ErrorPayload struct {
 }
 
 // toDTO renders a queue item for one viewer. Raw guest IDs and voter lists never leave the server.
-func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
+// present: the public IDs of the people connected now (for RemoveNeeded).
+func toDTO(r *room.Room, code string, it *room.QueueItem, viewerGuestID string, present []string) QueueItemDTO {
 	d := QueueItemDTO{
 		ID:         it.ID,
 		Song:       it.Song,
@@ -345,6 +357,12 @@ func toDTO(code string, it *room.QueueItem, viewerGuestID string) QueueItemDTO {
 		ByHost:     it.ByHost,
 		Pinned:     it.Pinned,
 		Imported:   it.Imported,
+
+		RemoveVotes:     len(it.RemoveVoters),
+		RemoveNeeded:    r.RemoveNeeded(it, present),
+		RemoveVotedByMe: slices.Contains(it.RemoveVoters, viewerGuestID),
+		CanRemove:       room.CanRemoveOwn(viewerGuestID, it),
+		CanVoteOff:      room.CanVoteOff(viewerGuestID, it),
 	}
 	for _, v := range it.Voters {
 		if v == viewerGuestID {

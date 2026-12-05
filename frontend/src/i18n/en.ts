@@ -325,6 +325,14 @@ export const en = {
     vote: 'Vote',
     unvote: 'Remove vote',
     votes: (n: number) => (n === 1 ? '1 vote' : `${n} votes`),
+    removeMine: 'Remove',
+    removeMineTip: 'Take your song back. You can do this until someone else votes for it.',
+    voteOff: 'Remove',
+    voteOffCount: (n: number, need: number) => `Remove ${n}/${need}`,
+    voteOffLabel: (n: number, need: number, mine: boolean) =>
+      `${mine ? 'Take back your remove vote' : 'Vote to remove this song'} (${n} of ${need} votes needed)`,
+    voteOffTip: (need: number) =>
+      `Vote to remove this song. It leaves the queue at ${need} votes (66% of the people here, not counting whoever added it, at least 3), and can’t be added again for 30 minutes. Voting to remove takes back your upvote.`,
   },
 
   connection: {
@@ -386,6 +394,9 @@ export const en = {
     item_not_found: 'That song is no longer in the queue.',
     invalid_song: 'That song can’t be added.',
     song_unplayable: 'A song couldn’t be played here and was skipped.',
+    cannot_remove: 'You can only remove your own songs nobody else has voted for.',
+    voted_off: 'The party voted that song off. Try again in a while.',
+    song_voted_off: 'The party voted one of your songs off.',
     network: 'Can’t reach the server.',
     forbidden: 'Only the host can start a party here.',
   } satisfies Record<ErrorCode | 'network' | 'forbidden', string>,

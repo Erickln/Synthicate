@@ -38,6 +38,8 @@ type QueueItem struct {
 	Pinned     bool      `bson:"pinned"`   // the host dragged it: it holds PinSlot regardless of votes
 	PinSlot    int       `bson:"pinSlot"`  // 0-based queue position while pinned ("N songs from now")
 	Imported   bool      `bson:"imported"` // from a playlist or mix import: starts at 0 votes
+	// RemoveVoters: guest IDs voting to remove the song (vote-off); exclusive with Voters per guest.
+	RemoveVoters []string `bson:"removeVoters"`
 }
 
 // Played is one song that already played in the party (the "Played" list). Failed songs aren't kept.
@@ -77,6 +79,8 @@ type Room struct {
 	HostAudioOnly bool `bson:"hostAudioOnly"`
 	// Disliked: songs the host disliked; autoplay never picks them again (DislikedMax).
 	Disliked []string `bson:"disliked"`
+	// VotedOff: songs the crowd voted off, videoId -> until when guests can't add them again.
+	VotedOff map[string]time.Time `bson:"votedOff,omitempty"`
 	// Playback timeline of NowPlaying, reported by the host: the position at PositionAt.
 	PositionMs int64     `bson:"positionMs"`
 	PositionAt time.Time `bson:"positionAt"`
@@ -98,6 +102,12 @@ func (r *Room) Clone() *Room {
 	}
 	c.RecentlyPlayed = append([]string{}, r.RecentlyPlayed...)
 	c.Disliked = append([]string{}, r.Disliked...)
+	if r.VotedOff != nil {
+		c.VotedOff = make(map[string]time.Time, len(r.VotedOff))
+		for k, v := range r.VotedOff {
+			c.VotedOff[k] = v
+		}
+	}
 	c.History = make([]Played, len(r.History))
 	for i, p := range r.History {
 		if p.AddedBy != nil {
@@ -118,6 +128,7 @@ func (r *Room) Clone() *Room {
 func (q QueueItem) clone() QueueItem {
 	c := q
 	c.Voters = append([]string{}, q.Voters...)
+	c.RemoveVoters = append([]string{}, q.RemoveVoters...)
 	if q.AddedBy != nil {
 		g := *q.AddedBy
 		c.AddedBy = &g

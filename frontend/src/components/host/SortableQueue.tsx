@@ -15,7 +15,7 @@ import { applyMove } from '../../lib/queueOrder'
 import type { QueueItem } from '../../types/ws'
 import { BanIcon, CloseIcon, GripIcon, PinIcon, PlayIcon } from '../icons'
 import { Tip } from '../ui/Tip'
-import { QueueRow, VoteButton } from '../ui/queue'
+import { QueueRow, VoteButton, VoteOffButton } from '../ui/queue'
 
 interface Props {
   queue: QueueItem[]
@@ -83,7 +83,7 @@ export function SortableQueue({ queue, interactive, onMove, ...actions }: Props)
       ) : (
         <ol className="-mr-2 flex min-h-0 flex-col gap-2 overflow-hidden pr-2" data-testid="up-next">
           {items.map((item, i) => (
-            <QueueRow key={item.id} item={item} index={i} testid="queue-item" vote={<VoteButton item={item} />} />
+            <QueueRow key={item.id} item={item} index={i} testid="queue-item" vote={<VoteButton item={item} />} actions={<VoteOffTag item={item} />} />
           ))}
         </ol>
       )}
@@ -102,6 +102,7 @@ function SortableRow({ item, index, onVote, onPlayNow, onUnpin, onRemove, onBan 
       rowRef={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       dragging={isDragging}
+      actions={<VoteOffTag item={item} />}
       leading={
         <button
           ref={setActivatorNodeRef}
@@ -147,5 +148,15 @@ function SortableRow({ item, index, onVote, onPlayNow, onUnpin, onRemove, onBan 
       }
       vote={<VoteButton item={item} onVote={() => onVote(item)} />}
     />
+  )
+}
+
+/** The crowd's remove votes on a row ("Remove 2/4"), read-only: the host has an instant Remove. */
+function VoteOffTag({ item }: { item: QueueItem }) {
+  if (item.removeVotes === 0) return null
+  return (
+    <div className="mt-1">
+      <VoteOffButton item={item} />
+    </div>
   )
 }

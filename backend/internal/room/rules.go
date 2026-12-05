@@ -127,10 +127,14 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 				return ruleErr(CodeAlreadyVoted, "you already voted for that song")
 			}
 			it.Voters = append(it.Voters, a.GuestID)
+			it.RemoveVoters = slices.DeleteFunc(it.RemoveVoters, func(v string) bool { return v == a.GuestID })
 			r.SortQueue()
 			return nil
 		}
 		if err := r.checkCanRequest(a); err != nil {
+			return err
+		}
+		if err := r.checkVotedOff(a, s, now); err != nil {
 			return err
 		}
 		if err := r.checkKind(s); err != nil {
@@ -145,10 +149,14 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 		if !slices.Contains(it.Voters, a.GuestID) {
 			it.Voters = append(it.Voters, a.GuestID)
 		}
+		it.RemoveVoters = slices.DeleteFunc(it.RemoveVoters, func(v string) bool { return v == a.GuestID })
 		r.SortQueue()
 		return nil
 	}
 	if err := r.checkCanRequest(a); err != nil {
+		return err
+	}
+	if err := r.checkVotedOff(a, s, now); err != nil {
 		return err
 	}
 	if err := r.checkKind(s); err != nil {
@@ -171,6 +179,15 @@ func (r *Room) AddSong(a Actor, s Song, now time.Time, newID func() string) erro
 func (r *Room) checkKind(s Song) error {
 	if r.RejectVideos && s.Kind == KindVideo {
 		return ruleErr(CodeVideosDisabled, "the host turned off music videos; pick the song version")
+	}
+	return nil
+}
+
+// checkVotedOff: guests can't add a song the crowd voted off until the block ends (host and
+// moderators can, as with the lock).
+func (r *Room) checkVotedOff(a Actor, s Song, now time.Time) error {
+	if !a.IsHost && !a.IsModerator && r.IsVotedOff(s.VideoID, now) {
+		return ruleErr(CodeVotedOff, "the party voted that song off; try again later")
 	}
 	return nil
 }
@@ -222,6 +239,7 @@ func (r *Room) ToggleVote(guestID, itemID string) (bool, error) {
 		it.Voters = slices.Delete(it.Voters, j, j+1)
 	} else {
 		it.Voters = append(it.Voters, guestID)
+		it.RemoveVoters = slices.DeleteFunc(it.RemoveVoters, func(v string) bool { return v == guestID })
 		voted = true
 	}
 	r.SortQueue()
@@ -498,8 +516,8 @@ func (r *Room) RadioSeeds(max int) []string {
 }
 
 // AutoplayExclude is every song autoplay must not suggest now: queued, playing, recently played,
-// or disliked by the host.
-func (r *Room) AutoplayExclude() []string {
+// disliked by the host, or voted off by the party.
+func (r *Room) AutoplayExclude(now time.Time) []string {
 	out := make([]string, 0, len(r.Queue)+len(r.RecentlyPlayed)+len(r.Disliked)+1)
 	for _, it := range r.Queue {
 		out = append(out, it.Song.VideoID)
@@ -508,6 +526,7 @@ func (r *Room) AutoplayExclude() []string {
 		out = append(out, r.NowPlaying.Song.VideoID)
 	}
 	out = append(out, r.RecentlyPlayed...)
+	out = append(out, r.votedOffIDs(now)...)
 	return append(out, r.Disliked...)
 }
 
@@ -591,7 +610,8 @@ func (r *Room) AddAutoplay(songs []Song, now time.Time, newID func() string, max
 		}
 		if ValidateSong(s) != nil || r.checkKind(s) != nil || r.indexByVideo(s.VideoID) >= 0 ||
 			(r.NowPlaying != nil && r.NowPlaying.Song.VideoID == s.VideoID) ||
-			slices.Contains(r.RecentlyPlayed, s.VideoID) || slices.Contains(r.Disliked, s.VideoID) {
+			slices.Contains(r.RecentlyPlayed, s.VideoID) || slices.Contains(r.Disliked, s.VideoID) ||
+			r.IsVotedOff(s.VideoID, now) {
 			continue
 		}
 		r.Queue = append(r.Queue, QueueItem{
@@ -621,6 +641,7 @@ func (r *Room) Ban(publicID string) {
 	})
 	for i := range r.Queue {
 		r.Queue[i].Voters = slices.DeleteFunc(r.Queue[i].Voters, isBanned)
+		r.Queue[i].RemoveVoters = slices.DeleteFunc(r.Queue[i].RemoveVoters, isBanned)
 	}
 	r.SortQueue()
 }

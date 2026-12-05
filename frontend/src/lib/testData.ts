@@ -13,6 +13,11 @@ export function item(id: string, extra: Partial<QueueItem> = {}): QueueItem {
     byHost: false,
     pinned: false,
     imported: false,
+    removeVotes: 0,
+    removeNeeded: 3,
+    removeVotedByMe: false,
+    canRemove: false,
+    canVoteOff: true,
     ...extra,
   }
 }
